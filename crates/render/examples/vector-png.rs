@@ -49,7 +49,15 @@ fn main() {
     let mut encoder = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    renderer.encode(&gpu.device, &gpu.queue, &mut encoder, scene, &view, size);
+    renderer.encode(
+        &gpu.device,
+        &gpu.queue,
+        &mut encoder,
+        scene,
+        &[],
+        &view,
+        size,
+    );
     gpu.queue.submit([encoder.finish()]);
     let Ok(pixels) = read_texture(&gpu.device, &gpu.queue, &texture) else {
         eprintln!("cannot read the image back");

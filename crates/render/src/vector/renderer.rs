@@ -2,8 +2,8 @@
 
 use std::num::NonZeroU64;
 
-use prism_core::Resolution;
 use prism_core::vector::Scene;
+use prism_core::{MediaSource, Resolution};
 
 use super::draw_list::{MeshCache, Vertex, draw_list};
 use crate::gpu::{Gpu, WORKING_FORMAT};
@@ -28,12 +28,38 @@ struct Multisampled {
 pub struct VectorRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
+    image_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    /// A white pixel, read by the paints that are not an image.
+    white: wgpu::TextureView,
     params: wgpu::Buffer,
     samples: u32,
     vertices: Option<Growing>,
     indices: Option<Growing>,
     multisampled: Option<Multisampled>,
     cache: MeshCache,
+}
+
+fn image_groups(
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    device: &wgpu::Device,
+    view: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("vector image"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
 }
 
 fn grown<'a>(
@@ -86,12 +112,33 @@ impl VectorRenderer {
                 count: None,
             }],
         });
+        let image_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("vector image"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("vector"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
+            bind_group_layouts: &[Some(&bind_group_layout), Some(&image_layout)],
             immediate_size: 0,
         });
-        let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
+        let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4];
         let premultiplied = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
@@ -146,9 +193,48 @@ impl VectorRenderer {
                 resource: params.as_entire_binding(),
             }],
         });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("vector image"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let white_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("vector white"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(
+            white_texture.as_image_copy(),
+            &[255, 255, 255, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
         Self {
             pipeline,
             bind_group,
+            image_layout,
+            sampler,
+            white: white_texture.create_view(&Default::default()),
             params,
             samples,
             vertices: None,
@@ -162,14 +248,20 @@ impl VectorRenderer {
     /// [`WORKING_FORMAT`] view of `resolution`, usable as a render
     /// attachment. The target is cleared to transparent first.
     ///
+    /// `images` holds the current image of each animated source the scene
+    /// paints with, premultiplied and in a non-sRGB format; a source with
+    /// no image yet is left undrawn.
+    ///
     /// The triangles are written when the encoder is submitted: call it at
     /// most once per submission.
+    #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         scene: &Scene,
+        images: &[(MediaSource, &wgpu::TextureView)],
         target: &wgpu::TextureView,
         resolution: Resolution,
     ) {
@@ -249,7 +341,24 @@ impl VectorRenderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_vertex_buffer(0, vertices.buffer.slice(..));
             pass.set_index_buffer(indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..draw.indices.len() as u32, 0, 0..1);
+            for batch in &draw.batches {
+                let view = match batch.source {
+                    None => Some(&self.white),
+                    Some(index) => draw
+                        .sources
+                        .get(index)
+                        .and_then(|source| images.iter().find(|(s, _)| s == source))
+                        .map(|(_, view)| *view),
+                };
+                // A source with no image yet shows nothing.
+                let Some(view) = view else { continue };
+                pass.set_bind_group(
+                    1,
+                    &image_groups(&self.image_layout, &self.sampler, device, view),
+                    &[],
+                );
+                pass.draw_indexed(batch.indices.clone(), 0, 0..1);
+            }
         }
     }
 }

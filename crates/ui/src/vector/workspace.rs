@@ -459,21 +459,18 @@ fn paint_bounds(painter: &egui::Painter, origin: Pos2, view: &super::view::View,
     }
 }
 
-fn solid(paint: Option<&Paint>) -> Option<[f32; 4]> {
-    match paint {
-        Some(Paint::Solid { color }) => Some(*color),
-        _ => None,
-    }
-}
-
 /// The panel of the look: fill, outline and opacity of the selection, or
 /// the colours of the next shapes when nothing is selected.
 pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, scene: &mut Scene) {
     ui.label(egui::RichText::new("Apparence").semibold());
     ui.add_space(4.0);
     let editor = &mut workspace.editor;
-    let mut ids = Vec::new();
-    shapes_of(scene, &editor.selection, &mut ids);
+    let ids: Vec<ItemId> = editor
+        .selection
+        .iter()
+        .copied()
+        .filter(|id| scene.find(*id).is_some())
+        .collect();
     let Some(first) = ids.first().copied() else {
         ui.label(egui::RichText::new("Prochaines formes").weak());
         style_editor(
@@ -487,11 +484,28 @@ pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, sce
     let Some(item) = scene.find(first) else {
         return;
     };
-    let mut fill = solid(item.appearance.active_state().fill.as_ref());
-    let mut stroke = solid(item.appearance.active_state().stroke.as_ref());
+    let group = matches!(item.kind, ItemKind::Group { .. });
+    let state = item.appearance.active_state();
+    let (mut fill, mut stroke) = (state.fill.clone(), state.stroke.clone());
+    let (before_fill, before_stroke) = (fill.clone(), stroke.clone());
     let mut width = item.appearance.stroke_style.width;
-    let (before_fill, before_stroke, before_width) = (fill, stroke, width);
-    style_editor(ui, &mut fill, &mut stroke, &mut width);
+    let before_width = width;
+    if group {
+        ui.label(
+            egui::RichText::new("Le fond et le contour d'un groupe remplacent ceux de ses membres")
+                .weak(),
+        );
+    }
+    super::paint::paint_editor(ui, "fill", "Fond", &mut fill);
+    super::paint::paint_editor(ui, "stroke", "Contour", &mut stroke);
+    ui.horizontal(|ui| {
+        ui.label("Épaisseur");
+        ui.add(
+            egui::DragValue::new(&mut width)
+                .range(0.0..=400.0)
+                .speed(0.5),
+        );
+    });
     let mut opacity = item.opacity.get();
     let before_opacity = opacity;
     ui.horizontal(|ui| {
@@ -503,10 +517,10 @@ pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, sce
             continue;
         };
         if fill != before_fill {
-            item.appearance.active_state_mut().fill = fill.map(|color| Paint::Solid { color });
+            item.appearance.active_state_mut().fill = fill.clone();
         }
         if stroke != before_stroke {
-            item.appearance.active_state_mut().stroke = stroke.map(|color| Paint::Solid { color });
+            item.appearance.active_state_mut().stroke = stroke.clone();
         }
         if width != before_width {
             item.appearance.stroke_style.width = width;
@@ -515,9 +529,13 @@ pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, sce
             item.opacity = Unit::new(opacity);
         }
     }
-    // The next shapes look like the one just edited.
-    editor.style.fill = fill.or(editor.style.fill);
-    editor.style.stroke = stroke.or(editor.style.stroke);
+    // The next shapes look like the one just edited, when it is a colour.
+    if let Some(Paint::Solid { color }) = &fill {
+        editor.style.fill = Some(*color);
+    }
+    if let Some(Paint::Solid { color }) = &stroke {
+        editor.style.stroke = Some(*color);
+    }
 }
 
 fn style_editor(

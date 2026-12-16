@@ -1,9 +1,11 @@
 //! Editing operations: shape constructors, hit-test geometry and the
 //! changes an editor makes to a scene.
 
+use super::appearance::Paint;
 use super::item::{Item, ItemId, ItemKind};
 use super::scene::{Scene, parent_in};
 use super::{Anchor, Pos, VectorError, bounds, segments};
+use crate::clip::MediaSource;
 
 /// An affine transform `[a, b, c, d, e, f]`: `(x, y)` goes to
 /// `(a·x + c·y + e, b·x + d·y + f)`.
@@ -278,6 +280,30 @@ impl Scene {
         parent_in(&self.items, id, None)
     }
 
+    /// The animated sources the visible items paint with (the active state
+    /// of each, groups included), each once, in order of first use.
+    pub fn sources(&self) -> Vec<MediaSource> {
+        fn walk(items: &[Item], out: &mut Vec<MediaSource>) {
+            for item in items {
+                if !item.visible || item.opacity.get() <= 0.0 {
+                    continue;
+                }
+                let state = item.appearance.active_state();
+                for paint in [&state.fill, &state.stroke].into_iter().flatten() {
+                    if let Paint::Source { source } = paint
+                        && !out.contains(source)
+                    {
+                        out.push(source.clone());
+                    }
+                }
+                walk(item.children(), out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.items, &mut out);
+        out
+    }
+
     /// Every item of the scene, depth first, each group before its members.
     pub fn all_ids(&self) -> Vec<ItemId> {
         fn walk(items: &[Item], out: &mut Vec<ItemId>) {
@@ -544,6 +570,40 @@ mod tests {
         let inner = scene.find(copy).unwrap().children()[0].id;
         assert_ne!(inner, a, "members get new identifiers");
         assert!(scene.duplicate(ItemId(999)).is_err());
+    }
+
+    #[test]
+    fn sources_lists_each_visible_animated_paint_once() {
+        use super::super::appearance::{Appearance, Paint};
+        let generator = |name: &str| MediaSource::Camera {
+            id: name.to_owned(),
+            name: name.to_owned(),
+        };
+        let paint = |name: &str| {
+            Some(Paint::Source {
+                source: generator(name),
+            })
+        };
+        let mut scene = Scene::new("t");
+        let a = scene.add_shape(None, "a", square(), true).unwrap();
+        let b = scene.add_shape(None, "b", square(), true).unwrap();
+        let c = scene.add_shape(None, "c", square(), true).unwrap();
+        scene.find_mut(a).unwrap().appearance = Appearance::new(paint("x"), paint("y"));
+        scene.find_mut(b).unwrap().appearance = Appearance::new(paint("x"), None);
+        scene.find_mut(c).unwrap().appearance = Appearance::new(paint("z"), None);
+        let g = scene.group(&[b]).unwrap();
+        assert_eq!(
+            scene.sources(),
+            vec![generator("x"), generator("y"), generator("z")]
+        );
+        scene.find_mut(c).unwrap().visible = false;
+        assert_eq!(scene.sources(), vec![generator("x"), generator("y")]);
+        scene.find_mut(g).unwrap().visible = false;
+        scene.find_mut(a).unwrap().opacity = crate::Unit::ZERO;
+        assert!(
+            scene.sources().is_empty(),
+            "hidden or transparent: not played"
+        );
     }
 
     #[test]

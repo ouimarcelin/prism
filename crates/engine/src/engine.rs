@@ -14,6 +14,7 @@ use prism_core::vector::Scene;
 use prism_core::{Composition, Effect, GroupId, LayerId, Resolution, ScreenId, Slot, Unit};
 use prism_fx::{EffectChain, EffectRenderer, FrameTime};
 
+use crate::fills::SceneFills;
 use crate::previews::GeneratorPreviews;
 use crate::slot_preview::SlotPreview;
 use prism_render::{
@@ -359,6 +360,8 @@ pub struct EngineState {
     /// exists.
     shown: Option<usize>,
     vector: VectorRenderer,
+    /// Animated sources the scene on show paints with.
+    fills: SceneFills,
     layers: Vec<LayerRuntime>,
     compositor: Compositor,
     uploader: FrameUploader,
@@ -423,6 +426,7 @@ impl EngineState {
             wanted: None,
             shown: None,
             vector: VectorRenderer::new(&gpu_for_vector),
+            fills: SceneFills::default(),
             layers: Vec::new(),
             compositor,
             uploader,
@@ -790,6 +794,18 @@ impl EngineState {
                 }
             }
         }
+        // The sources of the vector scene on show play at its size.
+        match self.shown.and_then(|index| self.scenes.get(index)) {
+            Some(scene) => {
+                let launched = (
+                    self.beat,
+                    now.saturating_duration_since(self.started).as_secs_f64(),
+                );
+                self.fills.sync(&scene.sources(), launched);
+                self.fills.advance(elapsed, tick, &mut self.random);
+            }
+            None => self.fills.clear(),
+        }
         let played = Instant::now();
 
         // GPU: frame uploads and mixing into the program image, in one
@@ -814,6 +830,7 @@ impl EngineState {
                 stream.upload(&gpu, &mut self.uploader, &mut encoder);
             }
         }
+        self.fills.upload(&gpu, &mut self.uploader, &mut encoder);
         if let Some(preview) = &mut self.slot_preview {
             preview.upload(&gpu, &mut self.uploader, &mut encoder);
         }
@@ -882,6 +899,17 @@ impl EngineState {
                     }
                 }
             }
+        }
+        {
+            let size = self.program.resolution();
+            self.fills.draw(
+                &self.fx,
+                &gpu,
+                &mut encoder,
+                time,
+                &self.transparent,
+                (size.width, size.height),
+            );
         }
         // With effects on the composition, the layers are mixed into an
         // image of their own first.
@@ -991,6 +1019,7 @@ impl EngineState {
                 &gpu.queue,
                 &mut encoder,
                 scene,
+                &self.fills.images(),
                 &self.program.view,
                 resolution,
             );

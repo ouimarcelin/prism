@@ -32,6 +32,13 @@ pub struct Slot {
 }
 
 impl Slot {
+    /// A slot that stands for no cell of the grid, for what the vector
+    /// scenes play on their own.
+    pub const DETACHED: Self = Self {
+        layer: LayerId(u32::MAX),
+        column: ColumnId(u32::MAX),
+    };
+
     /// Creates a slot from a layer and a column.
     pub fn new(layer: LayerId, column: ColumnId) -> Self {
         Self { layer, column }

@@ -4,6 +4,9 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
+use std::ops::Range;
+
+use prism_core::MediaSource;
 use prism_core::vector::{Gradient, Item, ItemId, ItemKind, Paint, Scene, StrokeStyle};
 
 use super::tessellate::{Mesh, fill_mesh, stroke_mesh};
@@ -14,8 +17,21 @@ use super::tessellate::{Mesh, fill_mesh, stroke_mesh};
 pub struct Vertex {
     /// Position in scene pixels.
     pub position: [f32; 2],
+    /// Where the image of an animated paint is read, `0.0..=1.0` across
+    /// the area the paint covers; unused by the other paints.
+    pub uv: [f32; 2],
     /// Red, green, blue and alpha, with colour already multiplied by alpha.
     pub color: [f32; 4],
+}
+
+/// A run of triangles drawn with the same image.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Batch {
+    /// The animated source whose image colours the triangles, as an
+    /// index into [`Draw::sources`]; `None` for plain colours.
+    pub source: Option<usize>,
+    /// Which of [`Draw::indices`] they use.
+    pub indices: Range<u32>,
 }
 
 /// Everything to draw for one frame: triangles from back to front.
@@ -25,6 +41,10 @@ pub struct Draw {
     pub vertices: Vec<Vertex>,
     /// Corner numbers, three per triangle.
     pub indices: Vec<u32>,
+    /// The triangles in drawing order, grouped by the image they need.
+    pub batches: Vec<Batch>,
+    /// The animated sources of the batches, in order of first use.
+    pub sources: Vec<MediaSource>,
 }
 
 struct Entry {
@@ -116,14 +136,21 @@ const IDENTITY: Affine = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 enum Colouring<'a> {
     Solid([f32; 4]),
     Ramp(&'a Gradient),
+    /// The image of the source with this index in [`Draw::sources`].
+    Image(usize),
 }
 
-fn colouring(paint: &Paint) -> Option<Colouring<'_>> {
+fn colouring<'a>(paint: &'a Paint, sources: &mut Vec<MediaSource>) -> Colouring<'a> {
     match paint {
-        Paint::Solid { color } => Some(Colouring::Solid(*color)),
-        Paint::Gradient(gradient) => Some(Colouring::Ramp(gradient)),
-        // Animated sources are drawn from stage 6 on.
-        Paint::Source { .. } => None,
+        Paint::Solid { color } => Colouring::Solid(*color),
+        Paint::Gradient(gradient) => Colouring::Ramp(gradient),
+        Paint::Source { source } => {
+            let index = sources.iter().position(|s| s == source).unwrap_or_else(|| {
+                sources.push(source.clone());
+                sources.len() - 1
+            });
+            Colouring::Image(index)
+        }
     }
 }
 
@@ -165,13 +192,15 @@ fn push(
         return;
     }
     let base = out.vertices.len() as u32;
+    let first_index = out.indices.len() as u32;
     for local in &mesh.vertices {
+        let ([x0, y0], [x1, y1]) = area;
+        let mut uv = [0.0; 2];
         let straight = match paint {
             Colouring::Solid(color) => *color,
             Colouring::Ramp(gradient) => {
                 let (angle_sin, angle_cos) = gradient.angle.to_radians().sin_cos();
                 let along = |p: [f32; 2]| p[0] * angle_cos + p[1] * angle_sin;
-                let ([x0, y0], [x1, y1]) = area;
                 let corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(along);
                 let low = corners.iter().copied().fold(f32::MAX, f32::min);
                 let high = corners.iter().copied().fold(f32::MIN, f32::max);
@@ -182,10 +211,24 @@ fn push(
                 };
                 ramp_at(gradient, t)
             }
+            Colouring::Image(_) => {
+                let across = |v: f32, low: f32, high: f32| {
+                    if high > low {
+                        (v - low) / (high - low)
+                    } else {
+                        0.0
+                    }
+                };
+                uv = [across(local[0], x0, x1), across(local[1], y0, y1)];
+                // The image brings its own colour: the vertex only carries
+                // the opacity.
+                [1.0; 4]
+            }
         };
         let alpha = straight[3] * opacity;
         out.vertices.push(Vertex {
             position: apply(transform, *local),
+            uv,
             color: [
                 straight[0] * alpha,
                 straight[1] * alpha,
@@ -195,9 +238,38 @@ fn push(
         });
     }
     out.indices.extend(mesh.indices.iter().map(|i| base + i));
+    let end = out.indices.len() as u32;
+    let source = match paint {
+        Colouring::Image(index) => Some(*index),
+        _ => None,
+    };
+    match out.batches.last_mut() {
+        Some(last) if last.source == source => last.indices.end = end,
+        _ => out.batches.push(Batch {
+            source,
+            indices: first_index..end,
+        }),
+    }
 }
 
-fn walk(items: &[Item], parent: &Affine, opacity: f32, cache: &mut MeshCache, out: &mut Draw) {
+/// What a group paints its members with, in place of their own paint.
+#[derive(Clone)]
+struct Inherited {
+    fill: Option<Paint>,
+    stroke: Option<Paint>,
+    /// Where the paint is spread: the bounds of the group.
+    area: ([f32; 2], [f32; 2]),
+}
+
+fn walk(
+    scene: &Scene,
+    items: &[Item],
+    parent: &Affine,
+    opacity: f32,
+    inherited: Option<&Inherited>,
+    cache: &mut MeshCache,
+    out: &mut Draw,
+) {
     for item in items {
         if !item.visible {
             continue;
@@ -207,21 +279,50 @@ fn walk(items: &[Item], parent: &Affine, opacity: f32, cache: &mut MeshCache, ou
         if opacity <= 0.0 {
             continue;
         }
+        let state = item.appearance.active_state();
         match &item.kind {
-            ItemKind::Group { children, .. } => walk(children, &transform, opacity, cache, out),
+            ItemKind::Group { children, .. } => {
+                // A group that paints replaces the paint of its members,
+                // spread over the group as a whole.
+                let own = (state.fill.is_some() || state.stroke.is_some()).then(|| Inherited {
+                    fill: state
+                        .fill
+                        .clone()
+                        .or(inherited.and_then(|i| i.fill.clone())),
+                    stroke: state
+                        .stroke
+                        .clone()
+                        .or(inherited.and_then(|i| i.stroke.clone())),
+                    area: scene
+                        .bounds_of(item.id)
+                        .map(|b| ([b.min.x, b.min.y], [b.max.x, b.max.y]))
+                        .unwrap_or_default(),
+                });
+                let passed = own.as_ref().or(inherited);
+                walk(scene, children, &transform, opacity, passed, cache, out);
+            }
             ItemKind::Shape { anchors, closed } => {
-                let area = prism_core::vector::bounds(anchors, *closed)
+                let own_area = prism_core::vector::bounds(anchors, *closed)
                     .map(|b| ([b.min.x, b.min.y], [b.max.x, b.max.y]))
                     .unwrap_or_default();
-                let state = item.appearance.active_state();
                 let Some((fill, stroke)) = cache.meshes(item) else {
                     continue;
                 };
-                if let Some(paint) = state.fill.as_ref().and_then(colouring) {
-                    push(out, fill, &paint, opacity, &transform, area);
+                let (fill_paint, fill_area) = match inherited.and_then(|i| i.fill.as_ref()) {
+                    Some(paint) => (Some(paint), inherited.map_or(own_area, |i| i.area)),
+                    None => (state.fill.as_ref(), own_area),
+                };
+                let (stroke_paint, stroke_area) = match inherited.and_then(|i| i.stroke.as_ref()) {
+                    Some(paint) => (Some(paint), inherited.map_or(own_area, |i| i.area)),
+                    None => (state.stroke.as_ref(), own_area),
+                };
+                if let Some(paint) = fill_paint {
+                    let paint = colouring(paint, &mut out.sources);
+                    push(out, fill, &paint, opacity, &transform, fill_area);
                 }
-                if let Some(paint) = state.stroke.as_ref().and_then(colouring) {
-                    push(out, stroke, &paint, opacity, &transform, area);
+                if let Some(paint) = stroke_paint {
+                    let paint = colouring(paint, &mut out.sources);
+                    push(out, stroke, &paint, opacity, &transform, stroke_area);
                 }
             }
         }
@@ -232,7 +333,7 @@ fn walk(items: &[Item], parent: &Affine, opacity: f32, cache: &mut MeshCache, ou
 /// with the colour of its active state.
 pub fn draw_list(scene: &Scene, cache: &mut MeshCache) -> Draw {
     let mut out = Draw::default();
-    walk(scene.items(), &IDENTITY, 1.0, cache, &mut out);
+    walk(scene, scene.items(), &IDENTITY, 1.0, None, cache, &mut out);
     out
 }
 
@@ -344,19 +445,87 @@ mod tests {
         );
     }
 
+    fn camera(name: &str) -> MediaSource {
+        MediaSource::Camera {
+            id: name.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+
+    fn painted(source: MediaSource) -> Option<Paint> {
+        Some(Paint::Source { source })
+    }
+
     #[test]
-    fn source_fills_draw_nothing_yet() {
+    fn a_source_fill_reads_its_image_across_the_bounds_of_the_shape() {
         let mut scene = Scene::new("s");
-        let id = scene.add_shape(None, "s", square(0.0), true).unwrap();
-        scene.find_mut(id).unwrap().appearance = prism_core::vector::Appearance::new(
-            Some(Paint::Source {
-                source: MediaSource::File {
-                    path: "a.mov".into(),
-                },
-            }),
-            None,
+        let id = scene.add_shape(None, "s", square(20.0), true).unwrap();
+        scene.find_mut(id).unwrap().appearance =
+            prism_core::vector::Appearance::new(painted(camera("a")), None);
+        scene.find_mut(id).unwrap().opacity = Unit::new(0.5);
+        let out = draw(&scene);
+        assert_eq!(out.sources, vec![camera("a")]);
+        assert_eq!(out.batches.len(), 1);
+        assert_eq!(out.batches[0].source, Some(0));
+        assert_eq!(out.batches[0].indices, 0..out.indices.len() as u32);
+        for v in &out.vertices {
+            let expected = [(v.position[0] - 20.0) / 10.0, v.position[1] / 10.0];
+            assert!((v.uv[0] - expected[0]).abs() < 1e-4, "{v:?}");
+            assert!((v.uv[1] - expected[1]).abs() < 1e-4, "{v:?}");
+            assert_eq!(v.color, [0.5; 4], "the vertex only carries the opacity");
+        }
+    }
+
+    #[test]
+    fn batches_follow_the_drawing_order_and_share_a_source_when_next_to_each_other() {
+        let mut scene = Scene::new("s");
+        let mut add = |x: f32, paint: Option<Paint>| {
+            let id = scene.add_shape(None, "s", square(x), true).unwrap();
+            scene.find_mut(id).unwrap().appearance =
+                prism_core::vector::Appearance::new(paint, None);
+        };
+        add(0.0, painted(camera("a")));
+        add(20.0, painted(camera("a")));
+        add(40.0, red());
+        add(60.0, painted(camera("b")));
+        add(80.0, painted(camera("a")));
+        let out = draw(&scene);
+        let sources: Vec<Option<usize>> = out.batches.iter().map(|b| b.source).collect();
+        assert_eq!(sources, vec![Some(0), None, Some(1), Some(0)]);
+        assert_eq!(out.sources, vec![camera("a"), camera("b")]);
+        let mut next = 0;
+        for batch in &out.batches {
+            assert_eq!(batch.indices.start, next, "no gap, no overlap");
+            next = batch.indices.end;
+        }
+        assert_eq!(next as usize, out.indices.len());
+    }
+
+    #[test]
+    fn a_group_paint_replaces_the_paint_of_its_members_and_spreads_over_the_group() {
+        let mut scene = Scene::new("s");
+        let a = filled(&mut scene, 0.0);
+        let b = filled(&mut scene, 90.0);
+        let group = scene.group(&[a, b]).unwrap();
+        scene.find_mut(group).unwrap().appearance =
+            prism_core::vector::Appearance::new(painted(camera("g")), None);
+        let out = draw(&scene);
+        assert_eq!(out.sources, vec![camera("g")]);
+        assert!(out.batches.iter().all(|b| b.source == Some(0)));
+        let uv_x: Vec<f32> = out.vertices.iter().map(|v| v.uv[0]).collect();
+        let (low, high) = (
+            uv_x.iter().copied().fold(f32::MAX, f32::min),
+            uv_x.iter().copied().fold(f32::MIN, f32::max),
         );
-        assert!(draw(&scene).indices.is_empty());
+        assert!(
+            low.abs() < 1e-4 && (high - 1.0).abs() < 1e-4,
+            "{low} {high}"
+        );
+        // A group with no paint leaves the members alone.
+        scene.find_mut(group).unwrap().appearance = prism_core::vector::Appearance::new(None, None);
+        let out = draw(&scene);
+        assert!(out.sources.is_empty());
+        assert!(out.vertices.iter().all(|v| v.color == [1.0, 0.0, 0.0, 1.0]));
     }
 
     #[test]

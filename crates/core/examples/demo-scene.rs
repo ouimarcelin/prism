@@ -1,11 +1,13 @@
 //! Writes a project holding one vector scene: a red rectangle, a gradient
-//! circle and a star with a white outline.
+//! circle and a star with a white outline, and a strip filled with a moving
+//! generator.
 //!
 //! `cargo run -p prism-core --example demo-scene -- [output.prism]`
 
 use std::f32::consts::TAU;
 
 use prism_core::vector::{Anchor, Appearance, Gradient, Paint, Pos, Scene};
+use prism_core::{Effect, MediaSource};
 use prism_core::{Project, Resolution};
 
 fn rectangle(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<Anchor> {
@@ -70,6 +72,19 @@ fn main() {
             item.appearance = Appearance::new(fill, stroke);
             item.appearance.stroke_style.width = 8.0;
         }
+    }
+    // A strip painted with a generator that moves on its own.
+    if let Ok(strip) = scene.add_shape(None, "Bande", rectangle(120.0, 940.0, 1800.0, 1040.0), true)
+        && let Some(item) = scene.find_mut(strip)
+    {
+        let mut generator = Effect::new("gradient");
+        generator.set_param("speed", 0.6);
+        item.appearance = Appearance::new(
+            Some(Paint::Source {
+                source: MediaSource::Generator { generator },
+            }),
+            None,
+        );
     }
     let mut project = Project::default();
     project.scenes.push(scene);

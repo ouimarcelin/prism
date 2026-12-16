@@ -5,8 +5,8 @@
 #![allow(clippy::unwrap_used)]
 
 use prism_core::vector::{Anchor, Appearance, Gradient, ItemId, Paint, Pos, Scene};
-use prism_core::{Resolution, Unit};
-use prism_render::{Gpu, VectorRenderer, WORKING_FORMAT, read_texture};
+use prism_core::{MediaSource, Resolution, Unit};
+use prism_render::{Gpu, VectorRenderer, WORKING_FORMAT, pixels_texture, read_texture};
 
 const TOLERANCE: f32 = 2e-3;
 
@@ -45,12 +45,30 @@ fn draw(
     scene: &Scene,
     size: Resolution,
 ) -> Vec<[f32; 4]> {
+    draw_with(gpu, renderer, scene, &[], size)
+}
+
+fn draw_with(
+    gpu: &Gpu,
+    renderer: &mut VectorRenderer,
+    scene: &Scene,
+    images: &[(MediaSource, &wgpu::TextureView)],
+    size: Resolution,
+) -> Vec<[f32; 4]> {
     let texture = target(gpu, size);
     let view = texture.create_view(&Default::default());
     let mut encoder = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    renderer.encode(&gpu.device, &gpu.queue, &mut encoder, scene, &view, size);
+    renderer.encode(
+        &gpu.device,
+        &gpu.queue,
+        &mut encoder,
+        scene,
+        images,
+        &view,
+        size,
+    );
     gpu.queue.submit([encoder.finish()]);
     read_texture(&gpu.device, &gpu.queue, &texture).unwrap()
 }
@@ -220,4 +238,138 @@ fn gradient_changes_across_the_shape() {
     let left = pixel(&image, 4, 32)[0];
     let right = pixel(&image, 60, 32)[0];
     assert!(left < 0.15 && right > 0.85, "{left} {right}");
+}
+
+fn camera(name: &str) -> MediaSource {
+    MediaSource::Camera {
+        id: name.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
+#[test]
+fn an_image_fill_is_stretched_over_the_shape_and_other_shapes_keep_their_colour() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new("s");
+    let source = camera("a");
+    let paint = Some(Paint::Source {
+        source: source.clone(),
+    });
+    add(&mut scene, square(8.0, 8.0, 40.0, 40.0), paint, None);
+    add(
+        &mut scene,
+        square(44.0, 44.0, 60.0, 60.0),
+        solid(GREEN),
+        None,
+    );
+    // Left half red, right half blue, premultiplied.
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    let texture = pixels_texture(&gpu.device, &gpu.queue, 2, 1, &[RED, blue]);
+    let view = texture.create_view(&Default::default());
+    let image = draw_with(
+        &gpu,
+        &mut VectorRenderer::new(&gpu),
+        &scene,
+        &[(source, &view)],
+        SIZE,
+    );
+    assert!(
+        close(pixel(&image, 12, 24), RED),
+        "{:?}",
+        pixel(&image, 12, 24)
+    );
+    assert!(
+        close(pixel(&image, 36, 24), blue),
+        "{:?}",
+        pixel(&image, 36, 24)
+    );
+    assert!(
+        close(pixel(&image, 52, 52), GREEN),
+        "plain colours still draw"
+    );
+}
+
+#[test]
+fn an_image_fill_follows_the_opacity_of_the_shape() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new("s");
+    let source = camera("a");
+    let id = add(
+        &mut scene,
+        square(0.0, 0.0, 64.0, 64.0),
+        Some(Paint::Source {
+            source: source.clone(),
+        }),
+        None,
+    );
+    scene.find_mut(id).unwrap().opacity = Unit::new(0.5);
+    let texture = pixels_texture(&gpu.device, &gpu.queue, 1, 1, &[RED]);
+    let view = texture.create_view(&Default::default());
+    let image = draw_with(
+        &gpu,
+        &mut VectorRenderer::new(&gpu),
+        &scene,
+        &[(source, &view)],
+        SIZE,
+    );
+    assert!(
+        close(pixel(&image, 32, 32), [0.5, 0.0, 0.0, 0.5]),
+        "{:?}",
+        pixel(&image, 32, 32)
+    );
+}
+
+#[test]
+fn a_source_with_no_image_yet_draws_nothing_but_the_rest_goes_on() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new("s");
+    let paint = Some(Paint::Source {
+        source: camera("missing"),
+    });
+    add(&mut scene, square(0.0, 0.0, 30.0, 30.0), paint, None);
+    add(&mut scene, square(34.0, 34.0, 60.0, 60.0), solid(RED), None);
+    let image = draw(&gpu, &mut VectorRenderer::new(&gpu), &scene, SIZE);
+    assert!(close(pixel(&image, 10, 10), NOTHING));
+    assert!(close(pixel(&image, 50, 50), RED));
+}
+
+#[test]
+fn a_group_image_is_spread_over_the_whole_group() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new("s");
+    let source = camera("g");
+    let a = add(&mut scene, square(0.0, 0.0, 20.0, 20.0), solid(GREEN), None);
+    let b = add(
+        &mut scene,
+        square(40.0, 0.0, 60.0, 20.0),
+        solid(GREEN),
+        None,
+    );
+    let group = scene.group(&[a, b]).unwrap();
+    scene.find_mut(group).unwrap().appearance = Appearance::new(
+        Some(Paint::Source {
+            source: source.clone(),
+        }),
+        None,
+    );
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    let texture = pixels_texture(&gpu.device, &gpu.queue, 2, 1, &[RED, blue]);
+    let view = texture.create_view(&Default::default());
+    let image = draw_with(
+        &gpu,
+        &mut VectorRenderer::new(&gpu),
+        &scene,
+        &[(source, &view)],
+        SIZE,
+    );
+    assert!(
+        close(pixel(&image, 10, 10), RED),
+        "{:?}",
+        pixel(&image, 10, 10)
+    );
+    assert!(
+        close(pixel(&image, 50, 10), blue),
+        "{:?}",
+        pixel(&image, 50, 10)
+    );
 }

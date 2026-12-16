@@ -11,6 +11,7 @@
 //! in time leaves the previous one on screen.
 
 mod engine;
+mod fills;
 mod lighting;
 mod live;
 mod patch;
