@@ -1,4 +1,4 @@
-//! Clips: a media source and its playback settings.
+//! Media sources and the playback settings of the streams that play them.
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +18,7 @@ pub const DASHBOARD_SIZE: usize = 8;
 /// Frame rate given to a new image sequence.
 pub const DEFAULT_SEQUENCE_RATE: f64 = 30.0;
 
-/// Where the frames of a clip come from.
+/// Where the frames of a stream come from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MediaSource {
@@ -234,198 +234,70 @@ impl Playback {
     }
 }
 
-/// A clip placed in a slot of the grid.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Clip {
-    /// Name shown in the grid.
-    pub name: String,
-    /// Media played by the clip.
-    pub source: MediaSource,
-    /// Playback settings.
-    #[serde(default)]
-    pub playback: Playback,
-    /// Effects applied to the clip, first to last.
-    #[serde(default)]
-    pub effects: Vec<Effect>,
-    /// Sliders the settings of the clip's effects, and of its layer's, can
-    /// follow: each from `0.0` to `1.0`.
-    #[serde(default)]
-    pub dashboard: [Unit; DASHBOARD_SIZE],
-}
-
-impl Clip {
-    /// Creates a clip for a media file, named after the file.
-    pub fn from_file(path: impl Into<PathBuf>) -> Self {
-        let path = path.into();
-        let name = path
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        Self {
-            name,
-            source: MediaSource::File { path },
-            playback: Playback::default(),
-            effects: Vec::new(),
-            dashboard: [Unit::ZERO; DASHBOARD_SIZE],
-        }
-    }
-
-    /// Creates a clip showing the camera `id`, named `name`.
-    pub fn from_camera(id: impl Into<String>, name: impl Into<String>) -> Self {
-        let name = name.into();
-        Self {
-            name: name.clone(),
-            source: MediaSource::Camera {
-                id: id.into(),
-                name,
-            },
-            playback: Playback::default(),
-            effects: Vec::new(),
-            dashboard: [Unit::ZERO; DASHBOARD_SIZE],
-        }
-    }
-
-    /// Creates a clip showing the Syphon server `name` of the application
-    /// `app`.
-    pub fn from_syphon(app: impl Into<String>, name: impl Into<String>) -> Self {
-        let (app, name) = (app.into(), name.into());
-        Self {
-            name: if name.is_empty() {
-                app.clone()
-            } else {
-                format!("{app} – {name}")
-            },
-            source: MediaSource::Syphon { app, name },
-            playback: Playback::default(),
-            effects: Vec::new(),
-            dashboard: [Unit::ZERO; DASHBOARD_SIZE],
-        }
-    }
-
-    /// Creates a clip showing the Spout sender `name`.
-    pub fn from_spout(name: impl Into<String>) -> Self {
-        let name = name.into();
-        Self {
-            name: name.clone(),
-            source: MediaSource::Spout { name },
-            playback: Playback::default(),
-            effects: Vec::new(),
-            dashboard: [Unit::ZERO; DASHBOARD_SIZE],
-        }
-    }
-
-    /// Creates a clip showing the NDI source `name`.
-    pub fn from_ndi(name: impl Into<String>) -> Self {
-        let name = name.into();
-        Self {
-            name: name.clone(),
-            source: MediaSource::Ndi { name },
-            playback: Playback::default(),
-            effects: Vec::new(),
-            dashboard: [Unit::ZERO; DASHBOARD_SIZE],
-        }
-    }
-
-    /// Creates a clip drawn by `patch`.
-    pub fn from_patch(name: impl Into<String>, patch: crate::patch::Patch) -> Self {
-        Self {
-            name: name.into(),
-            source: MediaSource::Patch { patch },
-            ..Self::from_generator("", "solid")
-        }
-    }
-
-    /// Creates a clip drawn by a generator of `kind`, every setting at its
-    /// default.
-    pub fn from_generator(name: impl Into<String>, kind: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            source: MediaSource::Generator {
-                generator: Effect::new(kind),
-            },
-            playback: Playback::default(),
-            effects: Vec::new(),
-            dashboard: [Unit::ZERO; DASHBOARD_SIZE],
-        }
-    }
-
-    /// Creates a clip for a folder of PNG images, named after the folder.
-    pub fn from_image_sequence(folder: impl Into<PathBuf>, frame_rate: f64) -> Self {
-        let path = folder.into();
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        Self {
-            name,
-            source: MediaSource::ImageSequence { path, frame_rate },
-            playback: Playback::default(),
-            effects: Vec::new(),
-            dashboard: [Unit::ZERO; DASHBOARD_SIZE],
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn generator(kind: &str) -> MediaSource {
+        MediaSource::Generator {
+            generator: Effect::new(kind),
+        }
+    }
+
     #[test]
-    fn ndi_clips_are_live_and_saved_by_name() {
-        let clip = Clip::from_ndi("REGIE (Caméra 1)");
-        assert!(clip.source.is_live());
-        assert_eq!(clip.source.path(), None);
-        assert_eq!(clip.name, "REGIE (Caméra 1)");
-        let json = serde_json::to_value(&clip.source).unwrap();
+    fn ndi_sources_are_live_and_saved_by_name() {
+        let source = MediaSource::Ndi {
+            name: "REGIE (Caméra 1)".into(),
+        };
+        assert!(source.is_live());
+        assert_eq!(source.path(), None);
+        let json = serde_json::to_value(&source).unwrap();
         assert_eq!(
             json,
             serde_json::json!({"kind": "ndi", "name": "REGIE (Caméra 1)"})
         );
-        assert_eq!(
-            serde_json::from_value::<MediaSource>(json).unwrap(),
-            clip.source
-        );
+        assert_eq!(serde_json::from_value::<MediaSource>(json).unwrap(), source);
     }
 
     #[test]
     fn generators_have_no_file_and_keep_their_settings() {
-        let mut clip = Clip::from_generator("Dégradé", "gradient");
-        assert_eq!(clip.source.path(), None);
-        clip.source
-            .generator_mut()
-            .unwrap()
-            .set_param("angle", 45.0);
-        let json = serde_json::to_string(&clip).unwrap();
-        let read: Clip = serde_json::from_str(&json).unwrap();
-        assert_eq!(read, clip);
+        let mut source = generator("gradient");
+        assert_eq!(source.path(), None);
+        source.generator_mut().unwrap().set_param("angle", 45.0);
+        let json = serde_json::to_string(&source).unwrap();
+        let read: MediaSource = serde_json::from_str(&json).unwrap();
+        assert_eq!(read, source);
 
         // Settings changed, same generator; another kind, another one.
-        let other = Clip::from_generator("Dégradé", "gradient");
-        assert!(clip.source.same_media(&other.source));
-        let lines = Clip::from_generator("Lignes", "lines");
-        assert!(!clip.source.same_media(&lines.source));
-        assert!(!clip.source.same_media(&Clip::from_file("/a.mov").source));
+        assert!(source.same_media(&generator("gradient")));
+        assert!(!source.same_media(&generator("lines")));
+        assert!(!source.same_media(&MediaSource::File {
+            path: "/a.mov".into()
+        }));
     }
 
     #[test]
-    fn clip_is_named_after_its_file() {
-        let clip = Clip::from_file("/media/loops/tunnel_blue.mov");
-        assert_eq!(clip.name, "tunnel_blue");
+    fn files_have_a_path() {
+        let source = MediaSource::File {
+            path: "/media/loops/tunnel_blue.mov".into(),
+        };
         assert_eq!(
-            clip.source.path(),
+            source.path(),
             Some(Path::new("/media/loops/tunnel_blue.mov"))
         );
     }
 
     #[test]
     fn image_sequences_are_saved_with_their_rate() {
-        let clip = Clip::from_image_sequence("/media/smoke", 24.0);
-        assert_eq!(clip.name, "smoke");
-        let json = serde_json::to_value(&clip.source).unwrap();
+        let source = MediaSource::ImageSequence {
+            path: "/media/smoke".into(),
+            frame_rate: 24.0,
+        };
+        let json = serde_json::to_value(&source).unwrap();
         assert_eq!(json["kind"], "image_sequence");
         assert_eq!(json["frame_rate"], 24.0);
         let back: MediaSource = serde_json::from_value(json).unwrap();
-        assert_eq!(back, clip.source);
+        assert_eq!(back, source);
         assert_eq!(back.path(), Some(Path::new("/media/smoke")));
     }
 
@@ -443,12 +315,9 @@ mod tests {
 
     #[test]
     fn missing_playback_fields_take_defaults() {
-        let clip: Clip = serde_json::from_str(
-            r#"{"name":"a","source":{"kind":"file","path":"a.mov"},"playback":{"speed":2.0}}"#,
-        )
-        .unwrap();
-        assert_eq!(clip.playback.speed, 2.0);
-        assert_eq!(clip.playback.loop_mode, LoopMode::Loop);
-        assert_eq!(clip.playback.cue_points, [None; CUE_POINT_COUNT]);
+        let playback: Playback = serde_json::from_str(r#"{"speed":2.0}"#).unwrap();
+        assert_eq!(playback.speed, 2.0);
+        assert_eq!(playback.loop_mode, LoopMode::Loop);
+        assert_eq!(playback.cue_points, [None; CUE_POINT_COUNT]);
     }
 }

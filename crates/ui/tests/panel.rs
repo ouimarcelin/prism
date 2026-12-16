@@ -5,8 +5,8 @@
 use std::path::PathBuf;
 
 use egui::{Event, Key, Modifiers, RawInput, Rect, pos2, vec2};
-use prism_core::{Clip, Composition, Effect, Slot};
-use prism_engine::{ClipState, Command, EngineStatus, LayerStatus};
+use prism_core::Effect;
+use prism_engine::{Command, EngineStatus};
 use prism_ui::{Action, ControlPanel, Document, FrameInfo, Screen, Shortcut};
 
 /// A context with Prism's theme, as the application makes it.
@@ -60,17 +60,16 @@ fn frame(
     actions
 }
 
-fn sample_document() -> (Document, Slot) {
-    let mut composition = Composition::default();
-    let slot = Slot::new(composition.layers()[0].id(), composition.columns()[0].id());
-    composition
-        .set_clip(slot, Some(Clip::from_file("/media/missing.mov")))
-        .unwrap();
-    composition.trigger_clip(slot).unwrap();
-    (Document::new(composition), slot)
+/// A document with one scene, whose one shape plays a missing movie.
+fn sample_document() -> Document {
+    let mut document = Document::default();
+    let mut panel = ControlPanel::new(Document::default(), Vec::new());
+    panel.drop_files(&[PathBuf::from("/media/missing.mov")]);
+    document.set_first_scenes(panel.document().scenes().to_vec());
+    document
 }
 
-fn playing_status(slot: Slot) -> EngineStatus {
+fn playing_status() -> EngineStatus {
     EngineStatus {
         frames: 120,
         fps: 60.0,
@@ -79,26 +78,17 @@ fn playing_status(slot: Slot) -> EngineStatus {
         worst_interval_ms: 17.0,
         hitches: 0,
         worst_frame_time_ms: 5.0,
-        layers: vec![LayerStatus {
-            layer: Some(slot.layer),
-            slot: Some(slot),
-            state: ClipState::Playing,
-            position: 1.5,
-            duration: 4.0,
-            frame: Some(90),
-            frame_count: 240,
-            ..LayerStatus::default()
-        }],
+        late_frames: 2,
+        source_problems: vec!["impossible d'ouvrir /media/missing.mov".to_owned()],
         ..EngineStatus::default()
     }
 }
 
 #[test]
 fn draws_every_part_without_panicking() {
-    let (document, slot) = sample_document();
-    let mut panel = ControlPanel::new(document, Vec::new());
+    let mut panel = ControlPanel::new(sample_document(), Vec::new());
     let ctx = context();
-    let status = playing_status(slot);
+    let status = playing_status();
     for _ in 0..3 {
         frame(&ctx, &mut panel, &status, Vec::new());
     }
@@ -133,7 +123,7 @@ fn draws_scene_effects_without_changing_them() {
 
 #[test]
 fn output_shortcuts_become_actions() {
-    let (document, _) = sample_document();
+    let document = sample_document();
     let mut panel = ControlPanel::new(document, Vec::new());
     // The shortcuts typed in the output window.
     panel.shortcut(Shortcut::ToggleOutput);
@@ -172,10 +162,10 @@ fn quitting_with_unsaved_changes_asks_first() {
 
 #[test]
 fn missing_media_dialog_is_drawn() {
-    let (document, slot) = sample_document();
+    let document = sample_document();
     let missing = document.missing_media();
     assert_eq!(missing.len(), 1);
-    assert_eq!(missing[0].slot, slot);
+    assert_eq!(missing[0].scene, 0);
     let mut panel = ControlPanel::new(document, missing);
     let ctx = context();
     for _ in 0..2 {
@@ -222,7 +212,7 @@ fn command_q_quits_or_asks_first() {
 
 #[test]
 fn tap_tempo_and_resync_reach_the_engine() {
-    let (document, _) = sample_document();
+    let document = sample_document();
     let mut panel = ControlPanel::new(document, Vec::new());
     let ctx = context();
     let status = EngineStatus::default();
@@ -259,7 +249,7 @@ fn tap_tempo_and_resync_reach_the_engine() {
 
 #[test]
 fn the_midi_clock_drives_the_tempo_when_followed() {
-    let (document, _) = sample_document();
+    let document = sample_document();
     let reading = |bpm, starts| prism_control::ClockReading {
         bpm,
         starts,
@@ -275,7 +265,7 @@ fn the_midi_clock_drives_the_tempo_when_followed() {
         ..prism_ui::Preferences::default()
     };
     let mut panel =
-        ControlPanel::new(sample_document().0, Vec::new()).with_preferences(preferences, None);
+        ControlPanel::new(sample_document(), Vec::new()).with_preferences(preferences, None);
     let actions = panel.follow_clock(reading(Some(128.04), 0));
     assert!(actions.is_empty());
     assert_eq!(panel.document().composition().tempo.get(), 128.0);

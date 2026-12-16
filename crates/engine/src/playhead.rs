@@ -80,18 +80,15 @@ impl Playhead {
     }
 
     /// Current direction of travel: `1.0` forward, `-1.0` backward.
+    #[cfg(test)]
     pub fn travel(&self) -> f64 {
         self.travel
     }
 
     /// Whether a clip played once has reached its end.
+    #[cfg(test)]
     pub fn is_finished(&self) -> bool {
         self.finished
-    }
-
-    /// Whether the playhead is held in place (scratching).
-    pub fn is_held(&self) -> bool {
-        self.held
     }
 
     /// Holds the playhead in place, or releases it.

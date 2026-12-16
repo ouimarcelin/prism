@@ -7,17 +7,19 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::vector::Scene;
-use crate::{Clip, Composition, Slot, Stage};
+use crate::{Composition, Stage};
 
 /// Version of the project file format written by this build.
 ///
 /// Increase it on every incompatible change, and keep reading older versions.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 /// Oldest version of a *project* this build opens. Version 1 projects were
 /// made of a grid of clips and have no vector scenes: they are refused with
-/// a clear message rather than opened half-way. Stage files did not change
-/// and keep reading every version.
+/// a clear message rather than opened half-way. Version 2 files still hold
+/// the grid next to their scenes: it is ignored when reading, and gone at
+/// the next save. Stage files did not change and keep reading every
+/// version.
 pub const OLDEST_PROJECT_VERSION: u32 = 2;
 
 /// File extension of project files.
@@ -66,11 +68,11 @@ pub enum ProjectError {
     },
 }
 
-/// A clip whose media file cannot be found.
+/// A media file of a scene that cannot be found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MissingMedia {
-    /// Slot of the clip.
-    pub slot: Slot,
+    /// Place of the scene in the scene bar.
+    pub scene: usize,
     /// Path that does not exist.
     pub path: PathBuf,
 }
@@ -115,9 +117,6 @@ impl Project {
     pub fn to_json(&self, base_dir: Option<&Path>) -> Result<String, ProjectError> {
         let mut composition = self.composition.clone();
         if let Some(base) = base_dir {
-            for clip in composition.clips_mut() {
-                map_media_path(clip, |path| relativize(path, base));
-            }
             for effect in composition.all_effects_mut() {
                 if let Some(file) = &mut effect.file {
                     *file = relativize(file, base);
@@ -166,9 +165,6 @@ impl Project {
             mut scenes,
         } = serde_json::from_value::<DocumentIn>(value)?;
         if let Some(base) = base_dir {
-            for clip in composition.clips_mut() {
-                map_media_path(clip, |path| resolve(path, base));
-            }
             for effect in composition.all_effects_mut() {
                 if let Some(file) = &mut effect.file {
                     *file = resolve(file, base);
@@ -214,19 +210,23 @@ impl Project {
         self.scenes.get(index)
     }
 
-    /// Clips whose media file does not exist, in grid order.
+    /// Media files of the scenes that do not exist, in scene order.
     pub fn missing_media(&self) -> Vec<MissingMedia> {
-        self.composition
-            .clips()
-            .filter_map(|(slot, clip)| {
-                let path = clip.source.path()?;
+        let mut missing = Vec::new();
+        for (scene, content) in self.scenes.iter().enumerate() {
+            for source in content.sources() {
+                let Some(path) = source.path() else { continue };
                 let exists = path.try_exists().unwrap_or(false);
-                (!exists).then(|| MissingMedia {
-                    slot,
+                let found = MissingMedia {
+                    scene,
                     path: path.to_path_buf(),
-                })
-            })
-            .collect()
+                };
+                if !exists && !missing.contains(&found) {
+                    missing.push(found);
+                }
+            }
+        }
+        missing
     }
 }
 
@@ -278,12 +278,6 @@ pub fn load_stage(path: impl AsRef<Path>) -> Result<Stage, ProjectError> {
     let value: serde_json::Value = serde_json::from_str(&json)?;
     check_version(&value)?;
     Ok(serde_json::from_value::<StageIn>(value)?.stage)
-}
-
-fn map_media_path(clip: &mut Clip, f: impl Fn(&Path) -> PathBuf) {
-    if let Some(path) = clip.source.path_mut() {
-        *path = f(path);
-    }
 }
 
 /// Path relative to `base` when `path` is absolute and inside `base`,

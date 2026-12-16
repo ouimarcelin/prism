@@ -6,8 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::blend::BlendMode;
 use crate::effect::Effect;
-use crate::layer::BlendMode;
 use crate::value::Unit;
 
 /// Identifier of a node, unique within its patch.

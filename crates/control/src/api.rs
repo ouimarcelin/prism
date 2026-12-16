@@ -1,7 +1,7 @@
 //! Network API: HTTP and WebSocket control of Prism from another computer
 //! or a tablet (ADR 0035).
 //!
-//! Commands use the fixed OSC addresses (`/prism/layer/1/clip/2`…) and
+//! Commands use the fixed OSC addresses (`/prism/scene/2`…) and
 //! become [`ControlMessage`]s from an OSC source, so they follow the same
 //! rules and learned mappings as OSC. Every route but the page asks for the
 //! access code.
@@ -17,6 +17,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
+use prism_core::vector::Scene;
 use prism_core::{Composition, ControlSource};
 use serde::Deserialize;
 use tokio::sync::{oneshot, watch};
@@ -49,44 +50,16 @@ pub fn access_code() -> String {
     code
 }
 
-/// What the API shows of `composition`. Arrays are in interface order;
-/// addresses number layers and columns from 1.
-pub fn api_state(composition: &Composition) -> serde_json::Value {
-    let columns: Vec<_> = composition
-        .columns()
+/// What the API shows of the project: the tempo and the scenes, in the
+/// order of the scene bar. Addresses number the scenes from 1.
+pub fn api_state(composition: &Composition, scenes: &[Scene]) -> serde_json::Value {
+    let scenes: Vec<_> = scenes
         .iter()
-        .map(|column| serde_json::json!({ "name": column.name }))
-        .collect();
-    let layers: Vec<_> = composition
-        .layers()
-        .iter()
-        .map(|layer| {
-            let active = layer.active_column().and_then(|active| {
-                composition
-                    .columns()
-                    .iter()
-                    .position(|column| column.id() == active)
-            });
-            let clips: Vec<_> = layer
-                .clips()
-                .iter()
-                .map(|clip| clip.as_ref().map(|clip| clip.name.clone()))
-                .collect();
-            serde_json::json!({
-                "name": layer.name,
-                "opacity": layer.opacity.get(),
-                "bypass": layer.bypass,
-                "solo": layer.solo,
-                "active": active,
-                "clips": clips,
-            })
-        })
+        .map(|scene| serde_json::json!({ "name": scene.name }))
         .collect();
     serde_json::json!({
         "tempo": composition.tempo.get(),
-        "crossfader": composition.crossfader.position.get(),
-        "columns": columns,
-        "layers": layers,
+        "scenes": scenes,
     })
 }
 
@@ -94,7 +67,7 @@ pub fn api_state(composition: &Composition) -> serde_json::Value {
 /// Without a value, the command is a press and release of a button.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Command {
-    /// Address, as in OSC: `/prism/column/2`.
+    /// Address, as in OSC: `/prism/scene/2`.
     pub address: String,
     /// Value from 0 to 1.
     #[serde(default)]
@@ -373,14 +346,14 @@ mod tests {
     #[test]
     fn a_command_without_value_is_a_press_and_release() {
         let command = Command {
-            address: "/prism/column/2".into(),
+            address: "/prism/scene/2".into(),
             value: None,
         };
         let messages = command.messages().unwrap();
         assert_eq!(messages.len(), 2);
         assert!(messages[0].pressed && !messages[1].pressed);
         let fader = Command {
-            address: "/prism/crossfader".into(),
+            address: "/prism/scene/1".into(),
             value: Some(1.5),
         };
         assert_eq!(fader.messages().unwrap()[0].value, 1.0);
@@ -392,18 +365,13 @@ mod tests {
     }
 
     #[test]
-    fn the_state_lists_layers_columns_and_clips() {
+    fn the_state_lists_the_tempo_and_the_scenes() {
         let composition = Composition::default();
-        let state = api_state(&composition);
-        assert_eq!(
-            state["layers"].as_array().unwrap().len(),
-            composition.layers().len()
-        );
-        assert_eq!(
-            state["columns"].as_array().unwrap().len(),
-            composition.columns().len()
-        );
-        assert!(state["crossfader"].is_number());
+        let scenes = [Scene::new("Intro"), Scene::new("Final")];
+        let state = api_state(&composition, &scenes);
+        assert_eq!(state["scenes"].as_array().unwrap().len(), 2);
+        assert_eq!(state["scenes"][1]["name"], "Final");
+        assert!(state["tempo"].is_number());
     }
 
     /// Sends a raw HTTP request, returns the status line and the body.
@@ -444,7 +412,7 @@ mod tests {
         assert!(status.contains("200"), "{status}");
         assert_eq!(body, r#"{"tempo":120}"#);
 
-        let json = r#"{"address":"/prism/layer/1/clip/2"}"#;
+        let json = r#"{"address":"/prism/scene/2"}"#;
         let (status, _) = request(
             port,
             &format!(
@@ -457,7 +425,7 @@ mod tests {
         assert_eq!(
             message.source,
             ControlSource::Osc {
-                address: "/prism/layer/1/clip/2".into()
+                address: "/prism/scene/2".into()
             }
         );
         assert!(message.pressed);

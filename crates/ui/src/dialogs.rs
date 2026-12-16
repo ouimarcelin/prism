@@ -60,7 +60,6 @@ impl ControlPanel {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Apprendre :");
                     for target in [
-                        prism_core::ControlTarget::StopAll,
                         prism_core::ControlTarget::Tap,
                         prism_core::ControlTarget::Resync,
                     ] {
@@ -220,14 +219,13 @@ impl ControlPanel {
         let mut open = true;
         let mut search = false;
         let mut relocate = None;
-        let composition = self.document.composition();
         egui::Window::new("Médias manquants")
             .open(&mut open)
             .collapsible(false)
             .default_width(520.0)
             .show(ctx, |ui| {
                 ui.label(format!(
-                    "{} clip(s) pointent vers des fichiers introuvables.",
+                    "{} média(s) pointent vers des fichiers introuvables.",
                     self.dialogs.missing.len()
                 ));
                 ui.add_space(4.0);
@@ -235,18 +233,14 @@ impl ControlPanel {
                     .max_height(260.0)
                     .show(ui, |ui| {
                         for media in &self.dialogs.missing {
-                            let place = format!(
-                                "{} / {}",
-                                composition
-                                    .layer(media.slot.layer)
-                                    .map_or("?", |l| l.name.as_str()),
-                                composition
-                                    .column(media.slot.column)
-                                    .map_or("?", |c| c.name.as_str()),
-                            );
+                            let place = self
+                                .document
+                                .scenes()
+                                .get(media.scene)
+                                .map_or_else(|| "?".to_owned(), |scene| scene.name.clone());
                             ui.horizontal(|ui| {
                                 if ui.button("Localiser…").clicked() {
-                                    relocate = Some(media.slot);
+                                    relocate = Some(media.path.clone());
                                 }
                                 ui.label(RichText::new(place).semibold());
                                 ui.label(
@@ -265,8 +259,8 @@ impl ControlPanel {
                     )
                     .clicked();
             });
-        if let Some(slot) = relocate {
-            self.relocate_dialog(slot);
+        if let Some(path) = relocate {
+            self.relocate_dialog(&path);
             self.dialogs.missing = self.document.missing_media();
         }
         if search && let Some(folder) = rfd::FileDialog::new().pick_folder() {

@@ -5,10 +5,8 @@
 use std::fs;
 use std::path::Path;
 
-use prism_core::{
-    BlendMode, Clip, Composition, CrossfaderSide, Direction, FORMAT_VERSION, LoopMode, Project,
-    ProjectError, Slot, Unit,
-};
+use prism_core::vector::{Anchor, Appearance, Paint, Pos, Scene};
+use prism_core::{Composition, Effect, FORMAT_VERSION, MediaSource, Project, ProjectError, Unit};
 
 /// A file outside the project folder: an absolute path of this system.
 const OUTSIDE: &str = if cfg!(windows) {
@@ -24,33 +22,42 @@ const OUTSIDE_SHADER: &str = if cfg!(windows) {
     "/Shaders/glow.fs"
 };
 
-fn slot(comp: &Composition, layer: usize, column: usize) -> Slot {
-    Slot::new(comp.layers()[layer].id(), comp.columns()[column].id())
+fn square() -> Vec<Anchor> {
+    vec![
+        Anchor::corner(Pos::new(0.0, 0.0)),
+        Anchor::corner(Pos::new(10.0, 0.0)),
+        Anchor::corner(Pos::new(10.0, 10.0)),
+    ]
+}
+
+fn filled_with(scene: &mut Scene, name: &str, source: MediaSource) {
+    let id = scene.add_shape(None, name, square(), true).unwrap();
+    scene.find_mut(id).unwrap().appearance = Appearance::new(Some(Paint::Source { source }), None);
 }
 
 /// A project with media inside and outside `dir`, and non-default settings.
 fn sample_project(dir: &Path) -> Project {
     let mut comp = Composition::default();
-    let inside = slot(&comp, 0, 0);
-    let outside = slot(&comp, 2, 3);
-
-    let mut clip = Clip::from_file(dir.join("media").join("tunnel.mov"));
-    clip.playback.direction = Direction::Backward;
-    clip.playback.loop_mode = LoopMode::PingPong;
-    clip.playback.speed = 1.5;
-    clip.playback.cue_points[2] = Some(4.25);
-    comp.set_clip(inside, Some(clip)).unwrap();
-    comp.set_clip(outside, Some(Clip::from_file(OUTSIDE)))
-        .unwrap();
-
-    let layer = comp.layer_mut(inside.layer).unwrap();
-    layer.opacity = Unit::new(0.75);
-    layer.blend_mode = BlendMode::Screen;
-    layer.crossfader_side = Some(CrossfaderSide::A);
-    layer.transition_ms = 250;
-    comp.crossfader.position = Unit::new(0.2);
-
-    Project::new(comp)
+    comp.tempo = prism_core::Bpm::new(128.0);
+    let mut scene = Scene::new("Façade");
+    filled_with(
+        &mut scene,
+        "Tunnel",
+        MediaSource::File {
+            path: dir.join("media").join("tunnel.mov"),
+        },
+    );
+    filled_with(
+        &mut scene,
+        "Stroboscope",
+        MediaSource::File {
+            path: OUTSIDE.into(),
+        },
+    );
+    scene.macros[1] = Unit::new(0.75);
+    let mut project = Project::new(comp);
+    project.scenes.push(scene);
+    project
 }
 
 #[test]
@@ -71,18 +78,13 @@ fn media_inside_project_folder_is_stored_relative() {
     let file = dir.path().join("show.prism");
     sample_project(dir.path()).save(&file).unwrap();
 
-    let json: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(json["format_version"], FORMAT_VERSION);
-    let paths: Vec<_> = json["composition"]["layers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|layer| layer["clips"].as_array().unwrap())
-        .filter(|clip| !clip.is_null())
-        .map(|clip| clip["source"]["path"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(paths, ["media/tunnel.mov", OUTSIDE]);
+    let json = fs::read_to_string(&file).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["format_version"], FORMAT_VERSION);
+    assert!(json.contains(r#""path": "media/tunnel.mov""#), "{json}");
+    let quoted = serde_json::to_string(OUTSIDE).unwrap();
+    assert!(json.contains(&format!(r#""path": {quoted}"#)), "{json}");
+    assert!(value["composition"].get("layers").is_none(), "no grid");
 }
 
 #[test]
@@ -94,23 +96,24 @@ fn moved_project_folder_still_finds_its_media() {
     fs::write(original.join("media").join("tunnel.mov"), b"").unwrap();
 
     let mut project = sample_project(&original);
-    let outside = slot(&project.composition, 2, 3);
-    project.composition.set_clip(outside, None).unwrap();
+    let outside = project.scenes[0].items()[1].id;
+    project.scenes[0].remove(outside).unwrap();
     project.save(original.join("show.prism")).unwrap();
 
     fs::rename(&original, &moved).unwrap();
     let loaded = Project::load(moved.join("show.prism")).unwrap();
 
     assert!(loaded.missing_media().is_empty());
-    let inside = slot(&loaded.composition, 0, 0);
     assert_eq!(
-        loaded.composition.clip(inside).unwrap().source.path(),
-        Some(moved.join("media").join("tunnel.mov").as_path())
+        loaded.scenes[0].sources(),
+        [MediaSource::File {
+            path: moved.join("media").join("tunnel.mov")
+        }]
     );
 }
 
 #[test]
-fn missing_media_is_reported_with_its_slot() {
+fn missing_media_is_reported_with_its_scene() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("media")).unwrap();
     fs::write(dir.path().join("media").join("tunnel.mov"), b"").unwrap();
@@ -119,28 +122,23 @@ fn missing_media_is_reported_with_its_slot() {
     let missing = project.missing_media();
 
     assert_eq!(missing.len(), 1);
-    assert_eq!(missing[0].slot, slot(&project.composition, 2, 3));
+    assert_eq!(missing[0].scene, 0);
     assert_eq!(missing[0].path, Path::new(OUTSIDE));
 }
 
 #[test]
-fn playing_state_is_not_saved() {
+fn a_version_2_file_keeps_its_scenes_and_loses_its_grid() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("show.prism");
-    let mut project = sample_project(dir.path());
-    let first = project.composition.columns()[0].id();
-    project.composition.trigger_column(first).unwrap();
-
-    project.save(&file).unwrap();
-    let loaded = Project::load(&file).unwrap();
-
-    assert!(
-        loaded
-            .composition
-            .layers()
-            .iter()
-            .all(|layer| layer.active_column().is_none())
-    );
+    sample_project(dir.path()).save(&file).unwrap();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    value["format_version"] = 2.into();
+    value["composition"]["columns"] = serde_json::json!([{"id": 0, "name": "Colonne 1"}]);
+    value["composition"]["layers"] = serde_json::json!([]);
+    value["composition"]["crossfader"] = serde_json::json!({"position": 0.5});
+    let loaded = Project::from_json(&value.to_string(), Some(dir.path())).unwrap();
+    assert_eq!(loaded, sample_project(dir.path()));
 }
 
 #[test]
@@ -215,19 +213,17 @@ fn effect_files_inside_project_folder_are_stored_relative() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("show.prism");
     let mut project = sample_project(dir.path());
-    let comp = &mut project.composition;
-    let mut shader = prism_core::Effect::new("isf");
+    let mut shader = Effect::new("isf");
     shader.file = Some(dir.path().join("shaders").join("waves.fs"));
-    comp.effects.push(shader.clone());
-    let mut generator = Clip::from_generator("Shader", "isf");
-    *generator.source.generator_mut().unwrap() = shader;
-    comp.set_clip(slot(comp, 1, 1), Some(generator)).unwrap();
-    let mut outside = prism_core::Effect::new("isf");
+    project.composition.effects.push(shader.clone());
+    filled_with(
+        &mut project.scenes[0],
+        "Shader",
+        MediaSource::Generator { generator: shader },
+    );
+    let mut outside = Effect::new("isf");
     outside.file = Some(OUTSIDE_SHADER.into());
-    comp.clip_mut(slot(comp, 0, 0))
-        .unwrap()
-        .effects
-        .push(outside);
+    project.scenes[0].effects.push(outside);
     project.save(&file).unwrap();
 
     let json = fs::read_to_string(&file).unwrap();
@@ -240,6 +236,7 @@ fn effect_files_inside_project_folder_are_stored_relative() {
     assert!(json.contains(&format!(r#""file": {quoted}"#)), "{json}");
     assert_eq!(Project::load(&file).unwrap(), project);
 }
+
 #[test]
 fn stages_are_saved_alone_and_read_back() {
     let dir = tempfile::tempdir().unwrap();

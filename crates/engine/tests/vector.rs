@@ -149,15 +149,14 @@ fn asking_for_a_scene_before_it_exists_shows_it_once_it_does() {
 /// A scene with one square over its left half, filled with a solid colour
 /// generator of the given hue (saturated).
 fn generated(hue: f32) -> Scene {
-    let mut clip = prism_core::Clip::from_generator("couleur", "solid");
-    let generator = clip.source.generator_mut().unwrap();
+    let mut generator = prism_core::Effect::new("solid");
     generator.set_param("saturation", 1.0);
     generator.set_param("hue", hue);
     let mut scene = scene();
     let id = scene.items()[0].id;
     scene.find_mut(id).unwrap().appearance = Appearance::new(
         Some(Paint::Source {
-            source: clip.source,
+            source: prism_core::MediaSource::Generator { generator },
         }),
         None,
     );

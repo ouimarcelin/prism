@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use prism_core::vector::{Appearance, Paint, Pos, Scene, rectangle};
-use prism_core::{Clip, DEFAULT_SEQUENCE_RATE, MediaSource};
+use prism_core::{DEFAULT_SEQUENCE_RATE, MediaSource};
 
 use crate::document::{is_image, is_video};
 
@@ -14,9 +14,14 @@ use crate::document::{is_image, is_video};
 /// image sequence. Other files give nothing.
 fn source_of(path: &std::path::Path) -> Option<MediaSource> {
     if path.is_dir() {
-        Some(Clip::from_image_sequence(path.to_path_buf(), DEFAULT_SEQUENCE_RATE).source)
+        Some(MediaSource::ImageSequence {
+            path: path.to_path_buf(),
+            frame_rate: DEFAULT_SEQUENCE_RATE,
+        })
     } else if is_video(path) || is_image(path) {
-        Some(Clip::from_file(path.to_path_buf()).source)
+        Some(MediaSource::File {
+            path: path.to_path_buf(),
+        })
     } else {
         None
     }

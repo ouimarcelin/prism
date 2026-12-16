@@ -14,7 +14,6 @@ mod compositor;
 mod gpu;
 mod objects;
 mod pixels;
-mod plan;
 pub mod reference;
 mod simulation;
 mod stage;
@@ -27,7 +26,6 @@ pub use gpu::{
 };
 pub use objects::{MeshData, MeshVertex, object_matrix, project, projector_matrix};
 pub use pixels::PixelSampler;
-pub use plan::{LayerPlan, plan_layers};
 pub use simulation::{SimulatedScreen, SimulationRenderer};
 pub use stage::{ScreenTarget, SliceVertex, StageRenderer, perspective_weights, slice_vertices};
 pub use vector::{

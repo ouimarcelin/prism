@@ -6,7 +6,7 @@ use std::time::Instant;
 use egui::{Key, KeyboardShortcut, Modifiers};
 use prism_clock::{BEATS_PER_BAR, TapTempo, beat_in_bar};
 use prism_control::{ControlMessage, Controls, Outcome};
-use prism_core::{BAND_COUNT, Band, Bpm, MAX_BPM, MIN_BPM, MissingMedia, Resolution, Slot};
+use prism_core::{BAND_COUNT, Band, Bpm, MAX_BPM, MIN_BPM, MissingMedia, Resolution};
 use prism_engine::{Command, EngineStatus};
 
 use crate::document::{Document, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS};
@@ -159,7 +159,6 @@ pub(crate) fn drag_offset(ui: &egui::Ui) -> egui::Vec2 {
 /// State of the control window around the document being edited.
 pub struct ControlPanel {
     pub(crate) document: Document,
-    pub(crate) selected: Option<Slot>,
     pub(crate) dialogs: Dialogs,
     pub(crate) actions: Vec<Action>,
     pub(crate) preferences: Preferences,
@@ -183,18 +182,14 @@ pub struct ControlPanel {
     pub(crate) timecode_seconds: Option<f64>,
     /// Last timecode received, for its rate.
     pub(crate) timecode_seen: Option<prism_clock::Timecode>,
-    /// Whether the engine was last told a timecode runs.
-    pub(crate) timecode_sent: bool,
 }
 
 impl ControlPanel {
-    /// Shows `document`; `missing` lists the clips whose media was not found
+    /// Shows `document`; `missing` lists the media that was not found
     /// when it was opened.
     pub fn new(document: Document, missing: Vec<MissingMedia>) -> Self {
-        let selected = first_slot(&document);
         Self {
             document,
-            selected,
             dialogs: Dialogs {
                 missing,
                 ..Dialogs::default()
@@ -214,7 +209,6 @@ impl ControlPanel {
             clock_starts: 0,
             timecode_seconds: None,
             timecode_seen: None,
-            timecode_sent: false,
         }
     }
 
@@ -228,12 +222,6 @@ impl ControlPanel {
         );
         self.preferences_path = path;
         self
-    }
-
-    /// Selects a slot of the grid: its layer and clip show in the
-    /// inspector.
-    pub fn select(&mut self, slot: Option<Slot>) {
-        self.selected = slot;
     }
 
     /// Turns the MIDI learn mode on or off.
@@ -288,7 +276,7 @@ impl ControlPanel {
         format!("Prism – {}{changed}", self.document.display_name())
     }
 
-    /// Places files dropped on the window, from the selected slot.
+    /// Places files dropped on the window, as shapes of the scene shown.
     pub fn drop_files(&mut self, files: &[PathBuf]) {
         if self.import_media(files) == 0 {
             self.dialogs.message = Some(format!(
@@ -1064,7 +1052,6 @@ impl ControlPanel {
         let revision = self.document.revision();
         self.document = document;
         self.document.bump_revision_past(revision);
-        self.selected = first_slot(&self.document);
         self.dialogs.missing = missing;
     }
 
@@ -1135,14 +1122,8 @@ impl ControlPanel {
         }
     }
 
-    pub(crate) fn relocate_dialog(&mut self, slot: Slot) {
-        let sequence = matches!(
-            self.document
-                .composition()
-                .clip(slot)
-                .map(|clip| &clip.source),
-            Some(prism_core::MediaSource::ImageSequence { .. })
-        );
+    pub(crate) fn relocate_dialog(&mut self, missing: &std::path::Path) {
+        let sequence = self.document.is_sequence(missing);
         let path = if sequence {
             rfd::FileDialog::new()
                 .set_title("Dossier d'images PNG")
@@ -1153,7 +1134,7 @@ impl ControlPanel {
                 .pick_file()
         };
         if let Some(path) = path {
-            self.document.relink(slot, path);
+            self.document.relink(missing, &path);
         }
     }
 
@@ -1177,14 +1158,6 @@ fn media_extensions() -> Vec<&'static str> {
         .collect()
 }
 
-/// First slot of the top layer.
-fn first_slot(document: &Document) -> Option<Slot> {
-    let composition = document.composition();
-    let layer = composition.layers().last()?;
-    let column = composition.columns().first()?;
-    Some(Slot::new(layer.id(), column.id()))
-}
-
 /// Explanation of the counters of the status line.
 const STATUS_HELP: &str = "Saccades : images montrées plus d'une image et demie après la précédente. \
 Sautées : le GPU était encore occupé par les images d'avant. \
@@ -1193,7 +1166,7 @@ Compté depuis le lancement.";
 
 /// Frame rate, work per frame and the problems counted since the start.
 fn status_line(status: &EngineStatus) -> String {
-    let late: u64 = status.layers.iter().map(|layer| layer.late_frames).sum();
+    let late = status.late_frames;
     format!(
         "{:.1} i/s · {:.1} ms par image · saccades : {} · sautées : {} · en retard : {late}",
         status.fps, status.frame_time_ms, status.hitches, status.gpu_skips
@@ -1286,16 +1259,32 @@ fn settings_menu(title: &str) -> egui::containers::menu::MenuButton<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use prism_core::{ControlSource, ControlTarget};
-    use prism_engine::LayerStatus;
+    use prism_core::{ControlSource, ControlTarget, Effect, EffectOwner};
+
+    /// A panel whose composition has a blur, and the target of its radius.
+    fn panel_with_blur() -> (ControlPanel, ControlTarget) {
+        let mut composition = prism_core::Composition::default();
+        composition.effects.push(Effect::new("blur"));
+        let target = ControlTarget::EffectParam {
+            owner: EffectOwner::Composition,
+            index: 0,
+            param: "radius".into(),
+        };
+        (
+            ControlPanel::new(Document::new(composition), Vec::new()),
+            target,
+        )
+    }
+
+    fn radius(panel: &ControlPanel) -> f32 {
+        panel.document.composition().effects[0]
+            .param("radius")
+            .unwrap()
+    }
 
     #[test]
     fn console_channels_are_learned_like_faders() {
-        let mut panel = ControlPanel::new(
-            Document::new(prism_core::Composition::default()),
-            Vec::new(),
-        );
-        let layer = panel.document.composition().layers()[0].id();
+        let (mut panel, target) = panel_with_blur();
         let channel = |value: f32| ControlMessage {
             source: ControlSource::Dmx {
                 universe: 0,
@@ -1305,29 +1294,18 @@ mod tests {
             pressed: value >= 0.5,
         };
         panel.learn.active = true;
-        panel.learn.selected = Some(ControlTarget::LayerOpacity { layer });
+        panel.learn.selected = Some(target);
         // Even low, a console channel learns.
         panel.control([channel(0.1)]);
         assert_eq!(panel.document.composition().mappings.len(), 1);
         panel.learn.active = false;
         panel.control([channel(0.75)]);
-        let opacity = panel
-            .document
-            .composition()
-            .layer(layer)
-            .unwrap()
-            .opacity
-            .get();
-        assert!((opacity - 0.75).abs() < 1e-6, "{opacity}");
+        assert!((radius(&panel) - 48.0).abs() < 1e-3, "{}", radius(&panel));
     }
 
     #[test]
     fn learned_controls_drive_the_composition() {
-        let mut panel = ControlPanel::new(
-            Document::new(prism_core::Composition::default()),
-            Vec::new(),
-        );
-        let layer = panel.document.composition().layers()[0].id();
+        let (mut panel, target) = panel_with_blur();
         let fader = |value: f32| ControlMessage {
             source: ControlSource::MidiControl {
                 channel: 0,
@@ -1346,7 +1324,7 @@ mod tests {
         };
         // Learn: the first control moved is mapped to the control picked.
         panel.learn.active = true;
-        panel.learn.selected = Some(ControlTarget::LayerOpacity { layer });
+        panel.learn.selected = Some(target);
         panel.control([fader(0.3)]);
         assert_eq!(panel.learn.selected, None);
         assert_eq!(panel.document.composition().mappings.len(), 1);
@@ -1357,19 +1335,10 @@ mod tests {
         panel.control([pad(true)]);
         panel.learn.active = false;
 
-        // Played: the fader moves the opacity, the pad taps the tempo.
+        // Played: the fader moves the blur, the pad taps the tempo.
         let revision = panel.document.revision();
         panel.control([fader(0.25)]);
-        assert_eq!(
-            panel
-                .document
-                .composition()
-                .layer(layer)
-                .unwrap()
-                .opacity
-                .get(),
-            0.25
-        );
+        assert!((radius(&panel) - 16.0).abs() < 1e-3, "{}", radius(&panel));
         assert!(panel.document.revision() > revision);
         let actions = panel.control([pad(true)]);
         assert!(matches!(
@@ -1385,16 +1354,7 @@ mod tests {
             frame_time_ms: 2.25,
             hitches: 3,
             gpu_skips: 2,
-            layers: vec![
-                LayerStatus {
-                    late_frames: 1,
-                    ..LayerStatus::default()
-                },
-                LayerStatus {
-                    late_frames: 4,
-                    ..LayerStatus::default()
-                },
-            ],
+            late_frames: 5,
             ..EngineStatus::default()
         };
         assert_eq!(

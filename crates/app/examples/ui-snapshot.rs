@@ -2,108 +2,80 @@
 //! layout of the interface.
 //!
 //! ```text
-//! cargo run -p prism-app --example ui-snapshot -- OUTPUT.png [WIDTH HEIGHT [generator|learn|stage|lighting]]
+//! cargo run -p prism-app --example ui-snapshot -- OUTPUT.png [WIDTH HEIGHT [learn|stage|lighting]]
 //! ```
 //!
-//! The window shows a sample project: clips in the grid, the first one
-//! playing, effects on the clip, its layer and the composition, one
-//! setting animated, generated clips. With `generator`, the generated text
-//! clip is the one selected.
+//! The window shows a sample project: a scene with two media shapes and
+//! effects on the composition, one setting animated.
 
 use std::process::ExitCode;
 
-use prism_core::{Animation, Clip, Composition, Effect, Slot};
-use prism_engine::{ClipState, EngineStatus, LayerStatus};
+use prism_core::vector::{Appearance, Paint, Pos, Scene, rectangle};
+use prism_core::{Animation, Composition, Effect, MediaSource};
+use prism_engine::EngineStatus;
 use prism_render::{Gpu, wgpu};
 use prism_ui::{ControlPanel, Document, FrameInfo, Screen};
 
 /// Format of the image, as in the control window.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// The sample project, the playing slot and a slot holding a generator.
-fn sample() -> (Document, Slot, Slot, EngineStatus) {
+/// The sample project: a scene with media shapes, effects on the
+/// composition, one animated setting and a learned control.
+fn sample() -> (Document, EngineStatus) {
     let mut composition = Composition::default();
-    let layers: Vec<_> = composition
-        .layers()
-        .iter()
-        .map(|layer| layer.id())
-        .collect();
-    let columns: Vec<_> = composition
-        .columns()
-        .iter()
-        .map(|column| column.id())
-        .collect();
-    for (index, layer) in layers.iter().enumerate().take(3) {
-        for column in columns.iter().take(3) {
-            let slot = Slot::new(*layer, *column);
-            let _ = composition.set_clip(
-                slot,
-                Some(Clip::from_file(format!("/media/boucle-{index}.mov"))),
-            );
-        }
-    }
-    let slot = Slot::new(layers[0], columns[0]);
-    let _ = composition.trigger_clip(slot);
-    if let Some(clip) = composition.clip_mut(slot) {
-        let mut blur = Effect::new("blur");
-        blur.set_param("radius", 12.0);
-        blur.animations
-            .insert("radius".into(), Animation::new(0.0, 24.0));
-        clip.effects = vec![blur, Effect::new("kaleidoscope")];
-    }
-    if let Some(layer) = composition.layer_mut(slot.layer) {
-        let mut color = Effect::new("color");
-        color.set_param("saturation", 1.6);
-        let mut shader = Effect::new("isf");
-        shader.file = Some(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/isf/decalage.fs"),
-        );
-        layer.effects = vec![color, shader];
-    }
-    composition.effects = vec![Effect::new("mirror")];
+    let mut blur = Effect::new("blur");
+    blur.set_param("radius", 12.0);
+    blur.animations
+        .insert("radius".into(), Animation::new(0.0, 24.0));
+    let mut color = Effect::new("color");
+    color.set_param("saturation", 1.6);
+    composition.effects = vec![blur, color, Effect::new("mirror")];
     composition.mappings.push(prism_core::Mapping {
         source: prism_core::ControlSource::MidiControl {
             channel: 0,
             number: 7,
         },
-        target: prism_core::ControlTarget::Crossfader,
+        target: prism_core::ControlTarget::EffectParam {
+            owner: prism_core::EffectOwner::Composition,
+            index: 0,
+            param: "radius".into(),
+        },
     });
-    let generated = Slot::new(layers[3], columns[0]);
-    let mut text = Clip::from_generator("Texte", "text");
-    if let Some(generator) = text.source.generator_mut() {
-        generator.text = "Bienvenue\nau club".into();
-        generator.set_param("size", 0.2);
+    let mut document = Document::new(composition);
+    let mut scene = Scene::new("Scène 1");
+    let size = Pos::new(
+        scene.resolution.width as f32,
+        scene.resolution.height as f32,
+    );
+    for (index, name) in ["boucle-0", "boucle-1"].iter().enumerate() {
+        if let Ok(id) = scene.add_shape(None, name, rectangle(Pos::new(0.0, 0.0), size), true)
+            && let Some(item) = scene.find_mut(id)
+        {
+            item.appearance = Appearance::new(
+                Some(Paint::Source {
+                    source: MediaSource::File {
+                        path: format!("/media/boucle-{index}.mov").into(),
+                    },
+                }),
+                None,
+            );
+        }
     }
-    let _ = composition.set_clip(generated, Some(text));
-    let mut gradient = Clip::from_generator("Dégradé", "gradient");
-    if let Some(generator) = gradient.source.generator_mut() {
-        generator.set_param("angle", 45.0);
-    }
-    let _ = composition.set_clip(Slot::new(layers[3], columns[1]), Some(gradient));
+    document.set_first_scenes(vec![scene]);
     let status = EngineStatus {
         fps: 60.0,
         frame_time_ms: 2.1,
         bpm: 128.0,
         beat: 2.3,
-        layers: vec![LayerStatus {
-            layer: Some(slot.layer),
-            slot: Some(slot),
-            state: ClipState::Playing,
-            position: 1.5,
-            duration: 4.0,
-            frame: Some(90),
-            frame_count: 240,
-            ..LayerStatus::default()
-        }],
         ..EngineStatus::default()
     };
-    (Document::new(composition), slot, generated, status)
+    (document, status)
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first() else {
-        eprintln!("usage: ui-snapshot OUTPUT.png [WIDTH HEIGHT [generator|learn|stage|lighting]]");
+        eprintln!("usage: ui-snapshot OUTPUT.png [WIDTH HEIGHT [learn|stage|lighting]]");
         return ExitCode::FAILURE;
     };
     let size = |index: usize, default: u32| {
@@ -120,7 +92,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let (mut document, slot, generated, status) = sample();
+    let (mut document, status) = sample();
     let show_lighting = args.get(3).is_some_and(|arg| arg == "lighting");
     let show_stage = show_lighting || args.get(3).is_some_and(|arg| arg == "stage");
     if show_lighting {
@@ -176,10 +148,8 @@ fn main() -> ExitCode {
         }
     }
     let mut panel = ControlPanel::new(document, Vec::new());
-    let show_generator = args.get(3).is_some_and(|arg| arg == "generator");
     panel.set_midi_learn(args.get(3).is_some_and(|arg| arg == "learn"));
     panel.show_lighting(show_lighting);
-    panel.select(Some(if show_generator { generated } else { slot }));
     let screens = [Screen {
         name: "Intégré".into(),
         width: 2880,

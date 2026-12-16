@@ -5,6 +5,10 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 
 ## [Non publié]
 
+### Supprimé
+
+- Modèle de grille (ADR 0061) : colonnes, couches, groupes, clips, crossfader et préréglages retirés de `core`, du rendu, du moteur, du contrôle et de l'interface. Format de projet 3 : les projets v2 s'ouvrent, la grille est ignorée. Cibles MIDI/OSC/repères sur la grille abandonnées ; il reste scènes, effets, tap et resync. Son des médias dans les scènes et macros mappables en MIDI : reportés.
+
 ### Ajouté
 
 - Bascule vers le mode vectoriel (ADR 0060) : « Scène > Réglages… », import de médias en formes remplies, `prism a.mov b.mov` crée une scène par fichier, repères du timecode sur des scènes, touches 1–9 pour rappeler les scènes.

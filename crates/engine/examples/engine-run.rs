@@ -22,8 +22,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use prism_core::{Clip, Composition, Slot};
-use prism_engine::{ClipState, Engine, EngineStatus, FrameSteps, Hitch};
+use prism_core::vector::{Anchor, Appearance, Paint, Pos, Scene};
+use prism_core::{Composition, MediaSource};
+use prism_engine::{Engine, EngineStatus, FrameSteps, Hitch};
 use prism_render::Gpu;
 
 /// How often the status is read, to catch every stutter.
@@ -177,16 +178,11 @@ fn parse() -> Option<Options> {
 }
 
 fn layer_line(status: &EngineStatus) -> String {
-    status
-        .layers
-        .iter()
-        .filter(|layer| layer.slot.is_some())
-        .map(|layer| match &layer.state {
-            ClipState::Error(message) => format!("erreur : {message}"),
-            state => format!("{state:?}, {} en retard", layer.late_frames),
-        })
-        .collect::<Vec<_>>()
-        .join(" | ")
+    if status.source_problems.is_empty() {
+        format!("{} en retard", status.late_frames)
+    } else {
+        format!("erreur : {}", status.source_problems.join(" | "))
+    }
 }
 
 fn steps_line(steps: &FrameSteps) -> String {
@@ -267,20 +263,27 @@ fn main() -> ExitCode {
     let gpu_name = gpu.adapter.get_info().name;
     println!("gpu       {gpu_name}");
 
-    let mut composition =
-        Composition::default().with_grid(options.files.len().saturating_sub(4), 0);
-    let column = composition.columns()[0].id();
-    let layers: Vec<_> = composition
-        .layers()
-        .iter()
-        .map(|layer| layer.id())
-        .collect();
-    for (layer, file) in layers.iter().zip(&options.files) {
-        if let Err(error) =
-            composition.set_clip(Slot::new(*layer, column), Some(Clip::from_file(file)))
-        {
-            eprintln!("error: {error}");
+    let composition = Composition::default();
+    let resolution = composition.resolution();
+    // One shape per file over the whole drawing, all playing at once.
+    let mut scene = Scene::new("engine-run");
+    scene.resolution = resolution;
+    let (width, height) = (resolution.width as f32, resolution.height as f32);
+    for file in &options.files {
+        let corners = [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)]
+            .map(|(x, y)| Anchor::corner(Pos::new(x, y)))
+            .to_vec();
+        let Ok(id) = scene.add_shape(None, file, corners, true) else {
+            eprintln!("error: cannot add a shape for {file}");
             return ExitCode::FAILURE;
+        };
+        if let Some(item) = scene.find_mut(id) {
+            item.appearance = Appearance::new(
+                Some(Paint::Source {
+                    source: MediaSource::File { path: file.into() },
+                }),
+                None,
+            );
         }
     }
     let effects: Vec<_> = HEAVY_EFFECTS
@@ -288,21 +291,9 @@ fn main() -> ExitCode {
         .take(options.effects)
         .filter_map(|kind| prism_fx::find(kind).map(|info| info.create()))
         .collect();
-    for layer in &layers {
-        if let Some(layer) = composition.layer_mut(*layer) {
-            layer.effects = effects.clone();
-        }
-    }
-    composition.effects = effects.clone();
+    scene.effects = effects.clone();
     if !effects.is_empty() {
-        println!(
-            "effects   {} per layer and on the composition",
-            effects.len()
-        );
-    }
-    if let Err(error) = composition.trigger_column(column) {
-        eprintln!("error: {error}");
-        return ExitCode::FAILURE;
+        println!("effects   {} on the scene", effects.len());
     }
 
     let swap_at_start = swap_used_mb();
@@ -314,6 +305,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    engine.set_scenes(vec![scene]);
+    engine.show_scene(Some(0));
     let start = Instant::now();
     let duration = Duration::from_secs(options.seconds);
     let mut worst_fps = f64::INFINITY;
@@ -354,7 +347,7 @@ fn main() -> ExitCode {
                 buffers_after_start = gpu_buffers(&gpu);
             }
         }
-        let late: u64 = status.layers.iter().map(|layer| layer.late_frames).sum();
+        let late = status.late_frames;
         let mut troubles = Vec::new();
         if status.hitches > seen_hitches {
             troubles.push(Trouble::Hitches {
@@ -411,11 +404,8 @@ fn main() -> ExitCode {
         (Some(end), Some(begin)) => Some(end.since(begin)),
         _ => None,
     };
-    let late_frames: u64 = status.layers.iter().map(|layer| layer.late_frames).sum();
-    let errors = status
-        .layers
-        .iter()
-        .any(|layer| matches!(layer.state, ClipState::Error(_)));
+    let late_frames = status.late_frames;
+    let errors = !status.source_problems.is_empty();
     let worst_fps = if worst_fps.is_finite() {
         worst_fps
     } else {

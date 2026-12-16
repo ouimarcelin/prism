@@ -194,7 +194,7 @@ impl Scene {
 
     /// Rewrites every file path of the scene (media and effect files) with
     /// `f`.
-    pub(crate) fn map_paths(&mut self, f: &dyn Fn(&Path) -> PathBuf) {
+    pub fn map_paths(&mut self, f: &dyn Fn(&Path) -> PathBuf) {
         fn effect(e: &mut Effect, f: &dyn Fn(&Path) -> PathBuf) {
             if let Some(file) = &mut e.file {
                 *file = f(file);

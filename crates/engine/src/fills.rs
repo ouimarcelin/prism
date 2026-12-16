@@ -5,7 +5,7 @@
 //! stream of its own, at the size of the scene, and the vector renderer
 //! reads the image of each stream as the colour of the shapes that use it.
 
-use prism_core::{Effect, MediaSource, Playback, Slot};
+use prism_core::{Effect, MediaSource, Playback};
 use prism_fx::{EffectRenderer, FrameTime};
 use prism_render::wgpu;
 use prism_render::{FrameUploader, Gpu};
@@ -59,12 +59,7 @@ impl SceneFills {
                 slot.unwrap_or_else(|| {
                     (
                         source.clone(),
-                        ClipStream::open(
-                            Slot::DETACHED,
-                            source.clone(),
-                            Playback::default(),
-                            launched,
-                        ),
+                        ClipStream::open(source.clone(), Playback::default(), launched),
                     )
                 })
             })
@@ -74,6 +69,28 @@ impl SceneFills {
     /// Stops every stream.
     pub(crate) fn clear(&mut self) {
         self.streams.clear();
+    }
+
+    /// Frames the streams showed late.
+    pub(crate) fn late_frames(&self) -> u64 {
+        self.streams
+            .iter()
+            .map(|(_, stream)| stream.late_frames())
+            .sum()
+    }
+
+    /// What stops sources from playing: a file that does not open, a
+    /// camera that is gone.
+    pub(crate) fn problems(&self) -> Vec<String> {
+        let mut problems: Vec<String> = Vec::new();
+        for (_, stream) in &self.streams {
+            if let Some(problem) = stream.problem()
+                && !problems.contains(&problem)
+            {
+                problems.push(problem);
+            }
+        }
+        problems
     }
 
     /// How many streams play.

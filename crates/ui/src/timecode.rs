@@ -9,24 +9,13 @@ use crate::panel::{Action, ControlPanel};
 
 impl ControlPanel {
     /// Follows the timecode received (`None` while none runs): the cues it
-    /// passes launch their columns or clips.
+    /// passes show their scenes.
     pub fn follow_timecode(&mut self, timecode: Option<Timecode>) -> Vec<Action> {
         let previous = self.timecode_seconds;
         self.timecode_seconds = timecode.map(|timecode| timecode.seconds());
         if let Some(timecode) = timecode {
             self.timecode_seen = Some(timecode);
         }
-        // The engine follows it too, for the clips set on the timecode.
-        let followed = self
-            .timecode_seconds
-            .filter(|_| self.document.composition().timeline.enabled);
-        if followed.is_some() || self.timecode_sent {
-            self.actions
-                .push(Action::Engine(prism_engine::Command::Timecode(
-                    followed.map(|seconds| (seconds, std::time::Instant::now())),
-                )));
-        }
-        self.timecode_sent = followed.is_some();
         let (Some(from), Some(to)) = (previous, self.timecode_seconds) else {
             return std::mem::take(&mut self.actions);
         };
@@ -38,23 +27,8 @@ impl ControlPanel {
         if passed.is_empty() {
             return std::mem::take(&mut self.actions);
         }
-        let before = self.document.composition().clone();
-        let mut scenes = Vec::new();
-        let composition = self.document.composition_mut();
         for cue in passed {
-            match cue.target {
-                CueTarget::Column { column } => {
-                    let _ = composition.trigger_column(column);
-                }
-                CueTarget::Clip { slot } => {
-                    let _ = composition.trigger_clip(slot);
-                }
-                CueTarget::Scene { index } => scenes.push(index),
-                CueTarget::StopAll => composition.stop_all(),
-            }
-        }
-        self.document.commit_live(&before);
-        for index in scenes {
+            let CueTarget::Scene { index } = cue.target;
             self.recall_scene_by_control(index);
         }
         std::mem::take(&mut self.actions)
@@ -119,13 +93,11 @@ impl ControlPanel {
                         } else if !response.has_focus() {
                             ui.data_mut(|data| data.remove::<String>(id));
                         }
-                        let label = match cue.target {
-                            CueTarget::Scene { index } => scene_names.get(index).map_or_else(
-                                || format!("Scène {} (absente)", index + 1),
-                                |name| format!("Scène {} : {name}", index + 1),
-                            ),
-                            _ => "Repère d'un ancien projet".to_owned(),
-                        };
+                        let CueTarget::Scene { index: shown } = cue.target;
+                        let label = scene_names.get(shown).map_or_else(
+                            || format!("Scène {} (absente)", shown + 1),
+                            |name| format!("Scène {} : {name}", shown + 1),
+                        );
                         egui::ComboBox::from_id_salt(("cue target", index))
                             .selected_text(label)
                             .show_ui(ui, |ui| {

@@ -5,10 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use prism_core::vector::Scene;
-use prism_core::{
-    Clip, Composition, DEFAULT_SEQUENCE_RATE, FILE_EXTENSION, MediaSource, MissingMedia, Project,
-    ProjectError, Slot,
-};
+use prism_core::{Composition, FILE_EXTENSION, MediaSource, MissingMedia, Project, ProjectError};
 
 /// File extensions accepted as video clips.
 pub const VIDEO_EXTENSIONS: [&str; 3] = ["mov", "mp4", "m4v"];
@@ -58,7 +55,7 @@ struct SceneHistory {
 struct History {
     undo: Vec<Composition>,
     redo: Vec<Composition>,
-    /// Content after the last change seen, without playback.
+    /// Content after the last change seen.
     current: Composition,
     last_edit: Option<Instant>,
 }
@@ -68,7 +65,7 @@ impl History {
         Self {
             undo: Vec::new(),
             redo: Vec::new(),
-            current: composition.without_playback(),
+            current: composition.clone(),
             last_edit: None,
         }
     }
@@ -124,9 +121,7 @@ impl Document {
         } else {
             path.with_extension(FILE_EXTENSION)
         };
-        let mut composition = self.composition.clone();
-        composition.stop_all();
-        let mut project = Project::new(composition);
+        let mut project = Project::new(self.composition.clone());
         project.scenes = self.scenes.clone();
         project.save(&path)?;
         self.saved = self.composition.clone();
@@ -245,7 +240,7 @@ impl Document {
     }
 
     fn record(&mut self, undoable: bool) {
-        let content = self.composition.without_playback();
+        let content = self.composition.clone();
         let history = &mut self.history;
         if content == history.current {
             return;
@@ -298,8 +293,7 @@ impl Document {
         true
     }
 
-    fn restore(&mut self, mut content: Composition) {
-        content.take_playback_from(&self.composition);
+    fn restore(&mut self, content: Composition) {
         self.composition = content;
         self.history.last_edit = None;
         self.revision += 1;
@@ -337,56 +331,35 @@ impl Document {
             )
     }
 
-    /// Places media from `start`, one per slot to the right on the same
-    /// layer, replacing what is there and adding columns when needed:
-    /// videos and still images as clips, folders as image sequences. Other
-    /// files are ignored. Returns the number of clips placed.
-    pub fn import(&mut self, files: &[PathBuf], start: Slot) -> usize {
-        let media: Vec<&PathBuf> = files
-            .iter()
-            .filter(|path| path.is_dir() || is_video(path) || is_image(path))
-            .collect();
-        let Some(mut column) = self.composition.column_index(start.column) else {
-            return 0;
-        };
-        let mut placed = 0;
-        for file in media {
-            while column >= self.composition.columns().len() {
-                let number = self.composition.columns().len() + 1;
-                self.composition.add_column(format!("Colonne {number}"));
-            }
-            let slot = Slot::new(start.layer, self.composition.columns()[column].id());
-            let clip = if file.is_dir() {
-                Clip::from_image_sequence(file.clone(), DEFAULT_SEQUENCE_RATE)
-            } else {
-                Clip::from_file(file.clone())
-            };
-            if self.composition.set_clip(slot, Some(clip)).is_ok() {
-                placed += 1;
-            }
-            column += 1;
+    /// Points every use of `from` in the scenes to `to`, a file or a
+    /// sequence folder.
+    pub fn relink(&mut self, from: &Path, to: &Path) {
+        let before = self.scenes.clone();
+        for scene in &mut self.scenes {
+            scene.map_paths(&|path| {
+                if path == from {
+                    to.to_path_buf()
+                } else {
+                    path.to_path_buf()
+                }
+            });
         }
-        if placed > 0 {
-            self.revision += 1;
-        }
-        placed
+        self.commit_scenes(&before, false);
     }
 
-    /// Points the clip of `slot` to `path`, a file or a sequence folder.
-    pub fn relink(&mut self, slot: Slot, path: PathBuf) {
-        if let Some(clip) = self.composition.clip_mut(slot) {
-            match &mut clip.source {
-                MediaSource::ImageSequence { path: folder, .. } => *folder = path,
-                source => *source = MediaSource::File { path },
-            }
-            self.revision += 1;
-        }
+    /// Whether the missing media at `path` is a folder of an image sequence.
+    pub fn is_sequence(&self, path: &Path) -> bool {
+        self.scenes.iter().any(|scene| {
+            scene.sources().iter().any(|source| {
+                matches!(source, MediaSource::ImageSequence { path: folder, .. } if folder == path)
+            })
+        })
     }
 
     /// Looks in `folder` and its subfolders for files with the names of the
-    /// missing media, and relinks the clips found. Returns how many.
+    /// missing media, and relinks the sources found. Returns how many.
     pub fn relink_missing(&mut self, folder: &Path) -> usize {
-        let missing = Project::new(self.composition.clone()).missing_media();
+        let missing = self.missing_media();
         if missing.is_empty() {
             return 0;
         }
@@ -398,16 +371,18 @@ impl Document {
                 continue;
             };
             if let Some(path) = found.iter().find(|path| path.file_name() == Some(name)) {
-                self.relink(media.slot, path.clone());
+                self.relink(&media.path, path);
                 relinked += 1;
             }
         }
         relinked
     }
 
-    /// Clips whose media file cannot be found.
+    /// Media files that cannot be found, by scene.
     pub fn missing_media(&self) -> Vec<MissingMedia> {
-        Project::new(self.composition.clone()).missing_media()
+        let mut project = Project::new(self.composition.clone());
+        project.scenes = self.scenes.clone();
+        project.missing_media()
     }
 }
 
@@ -457,69 +432,35 @@ fn collect_files(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use prism_core::Unit;
+    use prism_core::Bpm;
+    use prism_core::vector::{Anchor, Appearance, Paint, Pos};
 
-    fn first_slot(document: &Document) -> Slot {
-        let composition = document.composition();
-        Slot::new(composition.layers()[0].id(), composition.columns()[0].id())
+    /// A scene with one square painted with `source`.
+    fn scene_with(source: MediaSource) -> Scene {
+        let mut scene = Scene::new("test");
+        let corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
+            .map(|(x, y)| Anchor::corner(Pos::new(x, y)))
+            .to_vec();
+        let id = scene.add_shape(None, "carré", corners, true).unwrap();
+        scene.find_mut(id).unwrap().appearance =
+            Appearance::new(Some(Paint::Source { source }), None);
+        scene
+    }
+
+    fn file(path: &str) -> MediaSource {
+        MediaSource::File { path: path.into() }
     }
 
     #[test]
-    fn import_fills_to_the_right_and_adds_columns() {
+    fn saving_clears_the_unsaved_changes() {
         let mut document = Document::default();
-        let columns = document.composition().columns().len();
-        let start = Slot::new(
-            document.composition().layers()[1].id(),
-            document.composition().columns()[columns - 1].id(),
-        );
-        let files = [
-            PathBuf::from("/m/a.mov"),
-            PathBuf::from("/m/notes.txt"),
-            PathBuf::from("/m/b.MP4"),
-        ];
-        assert_eq!(document.import(&files, start), 2);
-        assert_eq!(document.composition().columns().len(), columns + 1);
-        let last = document.composition().columns()[columns].id();
-        let clip = document
-            .composition()
-            .clip(Slot::new(start.layer, last))
-            .unwrap();
-        assert_eq!(clip.name, "b");
+        document.set_scenes(vec![scene_with(file("/m/a.mov"))]);
         assert!(document.is_dirty());
-        assert_eq!(document.revision(), 1);
-    }
-
-    #[test]
-    fn playback_changes_are_not_unsaved_changes() {
-        let mut document = Document::default();
-        let slot = first_slot(&document);
-        document.import(&[PathBuf::from("/m/a.mov")], slot);
         let dir = tempfile::tempdir().unwrap();
         document.save_as(&dir.path().join("show")).unwrap();
         assert!(!document.is_dirty());
         assert_eq!(document.path().unwrap().extension().unwrap(), "prism");
         assert_eq!(document.display_name(), "show.prism");
-
-        let before = document.composition().clone();
-        document.composition_mut().trigger_clip(slot).unwrap();
-        document.commit(&before);
-        assert!(!document.is_dirty());
-        assert_eq!(document.revision(), 2);
-    }
-
-    #[test]
-    fn saved_files_do_not_record_playing_clips() {
-        let mut document = Document::default();
-        let slot = first_slot(&document);
-        document.import(&[PathBuf::from("/m/a.mov")], slot);
-        document.composition_mut().trigger_clip(slot).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("show.prism");
-        document.save_as(&path).unwrap();
-        // Still playing in the editor.
-        assert!(document.composition().active_clip(slot.layer).is_some());
-        let (opened, _) = Document::open(&path).unwrap();
-        assert!(opened.composition().active_clip(slot.layer).is_none());
     }
 
     #[test]
@@ -532,39 +473,22 @@ mod tests {
         std::fs::write(dir.path().join(".cache").join("b.mov"), b"").unwrap();
 
         let mut document = Document::default();
-        let slot = first_slot(&document);
-        document.import(
-            &[PathBuf::from("/gone/a.mov"), PathBuf::from("/gone/b.mov")],
-            slot,
-        );
+        document.set_scenes(vec![scene_with(file("/gone/a.mov")), {
+            scene_with(file("/gone/b.mov"))
+        }]);
         assert_eq!(document.missing_media().len(), 2);
         assert_eq!(document.relink_missing(dir.path()), 1);
         let remaining = document.missing_media();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].path, PathBuf::from("/gone/b.mov"));
-        let clip = document.composition().clip(slot).unwrap();
-        assert_eq!(clip.source.path(), Some(nested.join("a.mov").as_path()));
-    }
-
-    #[test]
-    fn images_and_folders_are_imported() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("smoke");
-        std::fs::create_dir(&folder).unwrap();
-        let mut document = Document::default();
-        let slot = first_slot(&document);
-        let files = [dir.path().join("logo.PNG"), folder.clone()];
-        assert_eq!(document.import(&files, slot), 2);
-        let composition = document.composition();
-        assert_eq!(composition.clip(slot).unwrap().name, "logo");
-        let next = Slot::new(slot.layer, composition.columns()[1].id());
+        assert_eq!(remaining[0].scene, 1);
         assert_eq!(
-            composition.clip(next).unwrap().source,
-            MediaSource::ImageSequence {
-                path: folder,
-                frame_rate: DEFAULT_SEQUENCE_RATE
-            }
+            document.scenes()[0].sources()[0].path(),
+            Some(nested.join("a.mov").as_path())
         );
+        // The relink is one undoable step.
+        assert!(document.undo_scenes());
+        assert_eq!(document.missing_media().len(), 2);
     }
 
     #[test]
@@ -573,14 +497,14 @@ mod tests {
         let moved = dir.path().join("archive").join("smoke");
         std::fs::create_dir_all(&moved).unwrap();
         let mut document = Document::default();
-        let slot = first_slot(&document);
-        document
-            .composition_mut()
-            .set_clip(slot, Some(Clip::from_image_sequence("/gone/smoke", 12.0)))
-            .unwrap();
+        document.set_scenes(vec![scene_with(MediaSource::ImageSequence {
+            path: "/gone/smoke".into(),
+            frame_rate: 12.0,
+        })]);
+        assert!(document.is_sequence(Path::new("/gone/smoke")));
         assert_eq!(document.relink_missing(dir.path()), 1);
         assert_eq!(
-            document.composition().clip(slot).unwrap().source,
+            document.scenes()[0].sources()[0],
             MediaSource::ImageSequence {
                 path: moved,
                 frame_rate: 12.0
@@ -589,55 +513,34 @@ mod tests {
     }
 
     #[test]
-    fn edits_are_undone_without_touching_what_plays() {
+    fn edits_are_undone_and_controller_moves_are_not() {
         let mut document = Document::default();
-        let slot = Slot::new(
-            document.composition().layers()[0].id(),
-            document.composition().columns()[0].id(),
-        );
         assert!(!document.can_undo());
         let before = document.composition().clone();
-        document
-            .composition_mut()
-            .set_clip(slot, Some(Clip::from_file("/a.mov")))
-            .unwrap();
+        document.composition_mut().tempo = Bpm::new(90.0);
         document.commit(&before);
-        // Playing is not an edit.
+        // A controller move is not undone.
         let before = document.composition().clone();
-        document.composition_mut().trigger_clip(slot).unwrap();
-        document.commit(&before);
-        // A controller move is not undone either.
-        let before = document.composition().clone();
-        document.composition_mut().crossfader.position = Unit::new(0.8);
+        document.composition_mut().tempo = Bpm::new(100.0);
         document.commit_live(&before);
         assert!(document.can_undo());
 
         assert!(document.undo());
-        assert!(document.composition().clip(slot).is_none());
         assert!(!document.can_undo());
-        assert_eq!(document.composition().crossfader.position, Unit::new(0.8));
         assert!(document.redo());
-        assert!(document.composition().clip(slot).is_some());
-        // Still playing.
-        assert!(document.composition().active_clip(slot.layer).is_some());
     }
 
     #[test]
     fn close_edits_form_one_step() {
         let mut document = Document::default();
-        for opacity in [0.1, 0.2, 0.3] {
+        for bpm in [91.0, 92.0, 93.0] {
             let before = document.composition().clone();
-            let layer = document.composition().layers()[0].id();
-            document.composition_mut().layer_mut(layer).unwrap().opacity = Unit::new(opacity);
+            document.composition_mut().tempo = Bpm::new(bpm);
             document.commit(&before);
         }
         assert!(document.undo());
         assert!(!document.can_undo());
-        let layer = document.composition().layers()[0].id();
-        assert_eq!(
-            document.composition().layer(layer).unwrap().opacity,
-            Composition::default().layer(layer).unwrap().opacity
-        );
+        assert_eq!(document.composition().tempo, Composition::default().tempo);
     }
 
     #[test]

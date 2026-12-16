@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use prism_audio::{AudioInput, AudioOutput, Mixer, Volume};
+use prism_audio::{AudioInput, AudioOutput, Volume};
 use prism_control::{ControlMessage, MidiInputs};
 use prism_engine::{Command, Engine};
 use prism_output::{Fit, OutputShared, OutputSurface};
@@ -273,7 +273,12 @@ impl Midi {
     /// Starts, moves or stops the OSC input and output as the preferences
     /// say, and sends the values of `composition` that changed, over OSC
     /// and back to the MIDI controllers.
-    fn follow_osc(&mut self, preferences: &Preferences, composition: &prism_core::Composition) {
+    fn follow_osc(
+        &mut self,
+        preferences: &Preferences,
+        composition: &prism_core::Composition,
+        scenes: &[prism_core::vector::Scene],
+    ) {
         let wanted = preferences.osc_input.then_some(preferences.osc_port);
         if wanted != self.osc_wanted {
             self.osc_wanted = wanted;
@@ -334,7 +339,7 @@ impl Midi {
             }
         }
         if let Some(server) = &self.api {
-            server.publish(&prism_control::api_state(composition));
+            server.publish(&prism_control::api_state(composition, scenes));
         }
         self.status.api_port = self.api.as_ref().map(prism_control::ApiServer::port);
         if !preferences.osc_output {
@@ -471,8 +476,6 @@ struct AudioState {
     wanted: (bool, Option<String>),
     input: Option<AudioInput>,
     error: Option<String>,
-    /// Whether the sound of the clips was asked for.
-    sound_wanted: Option<bool>,
     /// Engine output of the Syphon server, while publishing.
     syphon: Option<u64>,
     /// Screens of the stage published over Syphon: screen, server name,
@@ -646,23 +649,6 @@ impl Running {
     /// preferences.
     fn follow_audio_preferences(&mut self, preferences: &Preferences) {
         self.audio.volume.set(preferences.clip_sound_volume);
-        if self.audio.sound_wanted != Some(preferences.clip_sound) {
-            self.audio.sound_wanted = Some(preferences.clip_sound);
-            self.audio.output = None;
-            self.audio.output_error = None;
-            let mut sender = None;
-            if preferences.clip_sound {
-                let (mixer, voices) = Mixer::new();
-                match AudioOutput::start(mixer, Arc::clone(&self.audio.volume)) {
-                    Ok(output) => {
-                        self.audio.output = Some(output);
-                        sender = Some(voices);
-                    }
-                    Err(error) => self.audio.output_error = Some(error.to_string()),
-                }
-            }
-            self.engine.send(Command::SetSound(sender));
-        }
         let levels = self.engine.audio_levels();
         levels.set_gain_db(preferences.audio_gain_db);
         let wanted = (preferences.audio_input, preferences.audio_device.clone());
@@ -978,6 +964,7 @@ impl App {
         self.midi.follow_osc(
             self.panel.preferences(),
             self.panel.document().composition(),
+            self.panel.document().scenes(),
         );
         self.midi_disabled_seen = self.panel.preferences().midi_disabled.clone();
         self.midi_feedback_seen = self.panel.preferences().midi_feedback;

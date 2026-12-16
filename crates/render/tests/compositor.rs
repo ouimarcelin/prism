@@ -5,13 +5,10 @@
 
 #![allow(clippy::unwrap_used)]
 
-use prism_core::{
-    BlendMode, Clip, Composition, CrossfaderCurve, CrossfaderSide, Resolution, Slot, Unit,
-};
+use prism_core::{BlendMode, Resolution};
 use prism_render::reference::{self, Rgba};
 use prism_render::{
-    Compositor, Gpu, LayerInput, Transition, WORKING_FORMAT, plan_layers, read_texture,
-    solid_color_texture,
+    Compositor, Gpu, LayerInput, Transition, WORKING_FORMAT, read_texture, solid_color_texture,
 };
 
 /// Half-float precision on values up to 2.0.
@@ -167,49 +164,6 @@ fn resize_changes_the_output_size() {
     let output = compositor.render(&gpu.device, &gpu.queue, &[]);
     assert_eq!((output.width(), output.height()), (64, 36));
     assert_eq!(compositor.resolution(), bigger);
-}
-
-#[test]
-fn composition_state_drives_the_mix() {
-    let Some(gpu) = gpu() else { return };
-    // Bottom layer red on side A, top layer blue on side B, linear crossfader.
-    let mut comp = Composition::default();
-    let column = comp.columns()[0].id();
-    let ids: Vec<_> = comp.layers().iter().map(|layer| layer.id()).collect();
-    for (&id, side) in ids.iter().zip([CrossfaderSide::A, CrossfaderSide::B]) {
-        comp.set_clip(Slot::new(id, column), Some(Clip::from_file("/x.mov")))
-            .unwrap();
-        comp.layer_mut(id).unwrap().crossfader_side = Some(side);
-    }
-    comp.trigger_column(column).unwrap();
-    comp.crossfader.curve = CrossfaderCurve::Linear;
-    comp.crossfader.position = Unit::new(0.25);
-
-    let red = solid_color_texture(&gpu.device, &gpu.queue, [1.0, 0.0, 0.0, 1.0]);
-    let blue = solid_color_texture(&gpu.device, &gpu.queue, [0.0, 0.0, 1.0, 1.0]);
-    let red = red.create_view(&Default::default());
-    let blue = blue.create_view(&Default::default());
-
-    let plan = plan_layers(&comp);
-    let inputs: Vec<_> = plan
-        .iter()
-        .map(|p| {
-            let texture = if p.slot.layer == ids[0] { &red } else { &blue };
-            LayerInput::new(texture, p.opacity, p.blend_mode)
-        })
-        .collect();
-    let mut compositor = Compositor::new(&gpu.device, SIZE);
-    let output = compositor.render(&gpu.device, &gpu.queue, &inputs);
-    let pixel = read_texture(&gpu.device, &gpu.queue, output).unwrap()[0];
-
-    // Red at 0.75 over black, then blue at 0.25 over it.
-    let expected = [0.5625, 0.0, 0.25, 1.0];
-    for channel in 0..4 {
-        assert!(
-            (pixel[channel] - expected[channel]).abs() < TOLERANCE,
-            "expected {expected:?}, got {pixel:?}"
-        );
-    }
 }
 
 #[test]

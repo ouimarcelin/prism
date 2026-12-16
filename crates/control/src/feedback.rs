@@ -1,5 +1,5 @@
-//! Values sent back to MIDI controllers: lit pads for the clips playing,
-//! switched bypass and solo, faders and rings where the values are.
+//! Values sent back to MIDI controllers: switched bypass, faders and rings
+//! where the values are.
 
 use std::collections::HashMap;
 
@@ -7,36 +7,16 @@ use midir::{MidiOutput, MidiOutputConnection};
 use prism_core::{Composition, ControlSource, ControlTarget, Effect, EffectOwner};
 
 /// Value, from 0 to 127, of what a mapping drives; `None` for actions
-/// without a state (tap, resync, stops).
+/// without a state (scenes, tap, resync).
 fn state(composition: &Composition, target: &ControlTarget) -> Option<u8> {
     let on = |value: bool| if value { 127 } else { 0 };
     let level = |value: f32| (value.clamp(0.0, 1.0) * 127.0).round() as u8;
     let effect = |owner: &EffectOwner, index: usize| -> Option<&Effect> {
         match owner {
             EffectOwner::Composition => composition.effects.get(index),
-            EffectOwner::Layer { layer } => composition.layer(*layer)?.effects.get(index),
-            EffectOwner::Group { group } => composition.group(*group)?.effects.get(index),
-            EffectOwner::Clip { slot } => composition.clip(*slot)?.effects.get(index),
-            EffectOwner::Generator { slot } => composition.clip(*slot)?.source.generator(),
         }
     };
     match target {
-        ControlTarget::Clip { slot } => Some(on(composition
-            .layer(slot.layer)
-            .is_some_and(|layer| layer.active_column() == Some(slot.column)))),
-        ControlTarget::Column { column } => Some(on(composition
-            .layers()
-            .iter()
-            .any(|layer| layer.active_column() == Some(*column)))),
-        ControlTarget::LayerOpacity { layer } => {
-            Some(level(composition.layer(*layer)?.opacity.get()))
-        }
-        ControlTarget::LayerBypass { layer } => Some(on(composition.layer(*layer)?.bypass)),
-        ControlTarget::LayerSolo { layer } => Some(on(composition.layer(*layer)?.solo)),
-        ControlTarget::Crossfader => Some(level(composition.crossfader.position.get())),
-        ControlTarget::Dashboard { slot, slider } => Some(level(
-            composition.clip(*slot)?.dashboard.get(*slider)?.get(),
-        )),
         ControlTarget::EffectParam {
             owner,
             index,
@@ -54,11 +34,7 @@ fn state(composition: &Composition, target: &ControlTarget) -> Option<u8> {
             }))
         }
         ControlTarget::EffectBypass { owner, index } => Some(on(!effect(owner, *index)?.bypass)),
-        ControlTarget::LayerStop { .. }
-        | ControlTarget::Scene { .. }
-        | ControlTarget::Tap
-        | ControlTarget::Resync
-        | ControlTarget::StopAll => None,
+        ControlTarget::Scene { .. } | ControlTarget::Tap | ControlTarget::Resync => None,
     }
 }
 
@@ -152,30 +128,35 @@ impl MidiOutputs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use prism_core::{Clip, Mapping, Slot, Unit};
+    use prism_core::Mapping;
 
     #[test]
     fn mapped_controls_show_their_state() {
         let mut comp = Composition::default();
-        let layer = comp.layers()[0].id();
-        let slot = Slot::new(layer, comp.columns()[0].id());
-        comp.set_clip(slot, Some(Clip::from_file("/a.mov")))
-            .unwrap();
-        comp.layer_mut(layer).unwrap().opacity = Unit::new(0.5);
+        let mut blur = Effect::new("blur");
+        blur.set_param("radius", 32.0);
+        comp.effects.push(blur);
         comp.mappings = vec![
-            Mapping {
-                source: ControlSource::MidiNote {
-                    channel: 9,
-                    note: 36,
-                },
-                target: ControlTarget::Clip { slot },
-            },
             Mapping {
                 source: ControlSource::MidiControl {
                     channel: 0,
                     number: 7,
                 },
-                target: ControlTarget::LayerOpacity { layer },
+                target: ControlTarget::EffectParam {
+                    owner: EffectOwner::Composition,
+                    index: 0,
+                    param: "radius".into(),
+                },
+            },
+            Mapping {
+                source: ControlSource::MidiNote {
+                    channel: 9,
+                    note: 36,
+                },
+                target: ControlTarget::EffectBypass {
+                    owner: EffectOwner::Composition,
+                    index: 0,
+                },
             },
             Mapping {
                 source: ControlSource::MidiNote {
@@ -186,12 +167,12 @@ mod tests {
             },
             Mapping {
                 source: ControlSource::Key { key: "A".into() },
-                target: ControlTarget::LayerSolo { layer },
+                target: ControlTarget::Scene { index: 0 },
             },
         ];
-        assert_eq!(midi_feedback(&comp), [[0x99, 36, 0], [0xB0, 7, 64]]);
-        comp.trigger_clip(slot).unwrap();
-        assert_eq!(midi_feedback(&comp)[0], [0x99, 36, 127]);
+        assert_eq!(midi_feedback(&comp), [[0xB0, 7, 64], [0x99, 36, 127]]);
+        comp.effects[0].bypass = true;
+        assert_eq!(midi_feedback(&comp)[1], [0x99, 36, 0]);
     }
 
     #[test]
