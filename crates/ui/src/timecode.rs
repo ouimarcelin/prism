@@ -39,6 +39,7 @@ impl ControlPanel {
             return std::mem::take(&mut self.actions);
         }
         let before = self.document.composition().clone();
+        let mut scenes = Vec::new();
         let composition = self.document.composition_mut();
         for cue in passed {
             match cue.target {
@@ -48,10 +49,14 @@ impl ControlPanel {
                 CueTarget::Clip { slot } => {
                     let _ = composition.trigger_clip(slot);
                 }
+                CueTarget::Scene { index } => scenes.push(index),
                 CueTarget::StopAll => composition.stop_all(),
             }
         }
         self.document.commit_live(&before);
+        for index in scenes {
+            self.recall_scene_by_control(index);
+        }
         std::mem::take(&mut self.actions)
     }
 
@@ -74,6 +79,12 @@ impl ControlPanel {
             .map(|column| (column.id(), column.name.clone()))
             .collect();
         let selected = self.selected;
+        let scene_names: Vec<String> = self
+            .document
+            .scenes()
+            .iter()
+            .map(|scene| scene.name.clone())
+            .collect();
         egui::Window::new("Timecode")
             .open(&mut open)
             .resizable(true)
@@ -122,6 +133,7 @@ impl ControlPanel {
                                 .find(|(id, _)| *id == column)
                                 .map_or_else(|| "colonne retirée".to_owned(), |(_, name)| name.clone()),
                             CueTarget::Clip { .. } => "Clip".to_owned(),
+                            CueTarget::Scene { index } => format!("Scène {}", index + 1),
                             CueTarget::StopAll => "Tout arrêter".to_owned(),
                         };
                         egui::ComboBox::from_id_salt(("cue target", index))
@@ -139,6 +151,13 @@ impl ControlPanel {
                                         &mut cue.target,
                                         CueTarget::Clip { slot },
                                         "Clip sélectionné",
+                                    );
+                                }
+                                for (at, name) in scene_names.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut cue.target,
+                                        CueTarget::Scene { index: at },
+                                        format!("Scène {} : {name}", at + 1),
                                     );
                                 }
                                 ui.selectable_value(&mut cue.target, CueTarget::StopAll, "Tout arrêter");

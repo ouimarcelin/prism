@@ -503,6 +503,7 @@ impl ControlPanel {
                 Outcome::Changed => {}
                 Outcome::Tap => self.tap_tempo(),
                 Outcome::Resync => self.resync(),
+                Outcome::ShowScene(index) => self.recall_scene_by_control(index),
             }
         }
         mapped

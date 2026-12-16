@@ -7,6 +7,7 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 
 ### Ajouté
 
+- Barre de scènes (ADR 0059) : ajout, copie, suppression, ordre, nom et durée du fondu ; rappel au clic ou avec les touches 1–9, fondu entre scènes, pilotage par MIDI, OSC (`/prism/scene/<n>`) et repères du timecode.
 - Éditeur vectoriel, états, effets de scène et macros (ADR 0058) : plusieurs états par élément avec fondu, effets sur toute la scène, huit macros par scène qui pilotent les réglages des générateurs et des effets (potards sous le plan de travail), liens aux bandes du son.
 - Éditeur vectoriel, fonds animés (ADR 0057) : fond et contour d'un tracé ou d'un groupe peuvent être un générateur, une caméra ou un fichier ; un flux par source, partagé entre les tracés ; panneau Apparence avec couleur, dégradé, générateur et réglages.
 - Éditeur vectoriel, groupes et calques (ADR 0056) : `Cmd+G` / `Maj+Cmd+G`, ordre `Cmd+]` `Cmd+[`, verrou `Cmd+2`, masque `Cmd+3`, copier-coller, isolation d'un groupe par double-clic et `Échap`, panneau Calques (arbre, œil, cadenas, renommer, glisser-déposer, opacité, mode de fusion).

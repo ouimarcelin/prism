@@ -18,9 +18,9 @@ use crate::fills::SceneFills;
 use crate::previews::GeneratorPreviews;
 use crate::slot_preview::SlotPreview;
 use prism_render::{
-    Compositor, FrameUploader, Gpu, LayerInput, ScreenTarget, SimulatedScreen, SimulationRenderer,
-    StageRenderer, StateFade, Transition, VectorRenderer, WORKING_FORMAT, solid_color_texture,
-    wgpu,
+    Compositor, FrameUploader, Gpu, LayerInput, SceneLayer, ScreenTarget, SimulatedScreen,
+    SimulationRenderer, StageRenderer, StateFade, Transition, VectorRenderer, WORKING_FORMAT,
+    solid_color_texture, wgpu,
 };
 
 use crate::lighting::LightingOutput;
@@ -348,6 +348,21 @@ struct Stats {
     gpu_skips: u64,
 }
 
+/// A scene fading out while the next one fades in over it.
+struct Leaving {
+    scene: Scene,
+    started: Instant,
+    /// How long the change takes, in milliseconds.
+    millis: u32,
+}
+
+impl Leaving {
+    /// How far the change has gone, from 0 to 1.
+    fn progress(&self) -> f32 {
+        (self.started.elapsed().as_secs_f32() * 1000.0 / self.millis.max(1) as f32).min(1.0)
+    }
+}
+
 /// An item of a scene changing state.
 struct RunningFade {
     scene: usize,
@@ -374,6 +389,8 @@ pub struct EngineState {
     fills: SceneFills,
     /// Items of the scenes changing state, fading from the old one.
     fades: Vec<RunningFade>,
+    /// The scene being left, while the one now shown fades in.
+    leaving: Option<Leaving>,
     layers: Vec<LayerRuntime>,
     compositor: Compositor,
     uploader: FrameUploader,
@@ -440,6 +457,7 @@ impl EngineState {
             vector: VectorRenderer::new(&gpu_for_vector),
             fills: SceneFills::default(),
             fades: Vec::new(),
+            leaving: None,
             layers: Vec::new(),
             compositor,
             uploader,
@@ -545,7 +563,26 @@ impl EngineState {
     /// again for `None`. An index past the last scene counts as `None`.
     pub fn show_scene(&mut self, index: Option<usize>) {
         self.wanted = index;
-        self.shown = index.filter(|&i| i < self.scenes.len());
+        let next = index.filter(|&i| i < self.scenes.len());
+        if next != self.shown {
+            // Scene to scene, at the same size: the old one fades out
+            // over the transition time of the new one. Anything else is
+            // a cut.
+            self.leaving = match (self.shown.and_then(|i| self.scenes.get(i)), next) {
+                (Some(old), Some(new))
+                    if self.scenes[new].transition_ms > 0
+                        && old.resolution == self.scenes[new].resolution =>
+                {
+                    Some(Leaving {
+                        scene: old.clone(),
+                        started: Instant::now(),
+                        millis: self.scenes[new].transition_ms,
+                    })
+                }
+                _ => None,
+            };
+        }
+        self.shown = next;
         self.follow_resolution();
     }
 
@@ -849,7 +886,19 @@ impl EngineState {
                     self.beat,
                     now.saturating_duration_since(self.started).as_secs_f64(),
                 );
-                self.fills.sync(&scene.sources(), launched);
+                if self.leaving.as_ref().is_some_and(|l| l.progress() >= 1.0) {
+                    self.leaving = None;
+                }
+                // The scene being left keeps playing until it is gone.
+                let mut sources = scene.sources();
+                if let Some(leaving) = &self.leaving {
+                    for source in leaving.scene.sources() {
+                        if !sources.contains(&source) {
+                            sources.push(source);
+                        }
+                    }
+                }
+                self.fills.sync(&sources, launched);
                 self.fills.advance(elapsed, tick, &mut self.random);
             }
             None => self.fills.clear(),
@@ -1084,13 +1133,27 @@ impl EngineState {
                 })
                 .collect();
             let destination = mix.as_ref().map_or(&self.program.view, |(_, view)| view);
-            self.vector.encode(
+            let mut layers = Vec::with_capacity(2);
+            let mut opacity = 1.0;
+            if let Some(leaving) = &self.leaving {
+                layers.push(SceneLayer {
+                    scene: &leaving.scene,
+                    fades: &[],
+                    opacity: 1.0,
+                });
+                opacity = leaving.progress();
+            }
+            layers.push(SceneLayer {
+                scene,
+                fades: &fades,
+                opacity,
+            });
+            self.vector.encode_layers(
                 &gpu.device,
                 &gpu.queue,
                 &mut encoder,
-                scene,
+                &layers,
                 &self.fills.images(),
-                &fades,
                 destination,
                 resolution,
             );

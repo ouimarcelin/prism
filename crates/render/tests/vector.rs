@@ -6,7 +6,7 @@
 
 use prism_core::vector::{Anchor, Appearance, Gradient, ItemId, Paint, Pos, Scene};
 use prism_core::{MediaSource, Resolution, Unit};
-use prism_render::{Gpu, VectorRenderer, WORKING_FORMAT, pixels_texture, read_texture};
+use prism_render::{Gpu, SceneLayer, VectorRenderer, WORKING_FORMAT, pixels_texture, read_texture};
 
 const TOLERANCE: f32 = 2e-3;
 
@@ -373,4 +373,49 @@ fn a_group_image_is_spread_over_the_whole_group() {
         "{:?}",
         pixel(&image, 50, 10)
     );
+}
+
+#[test]
+fn two_layers_blend_the_front_scene_over_the_back_one_by_its_opacity() {
+    let Some(gpu) = gpu() else { return };
+    let mut back = Scene::new("back");
+    add(&mut back, square(0.0, 0.0, 64.0, 64.0), solid(RED), None);
+    let mut front = Scene::new("front");
+    add(&mut front, square(0.0, 0.0, 32.0, 64.0), solid(GREEN), None);
+    let mut renderer = VectorRenderer::new(&gpu);
+    let texture = target(&gpu, SIZE);
+    let view = texture.create_view(&Default::default());
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    let layers = [
+        SceneLayer {
+            scene: &back,
+            fades: &[],
+            opacity: 1.0,
+        },
+        SceneLayer {
+            scene: &front,
+            fades: &[],
+            opacity: 0.25,
+        },
+    ];
+    renderer.encode_layers(
+        &gpu.device,
+        &gpu.queue,
+        &mut encoder,
+        &layers,
+        &[],
+        &view,
+        SIZE,
+    );
+    gpu.queue.submit([encoder.finish()]);
+    let image = read_texture(&gpu.device, &gpu.queue, &texture).unwrap();
+    // Left half: a quarter of green over red. Right half: red alone.
+    assert!(
+        close(pixel(&image, 10, 32), [0.75, 0.25, 0.0, 1.0]),
+        "{:?}",
+        pixel(&image, 10, 32)
+    );
+    assert!(close(pixel(&image, 50, 32), RED));
 }

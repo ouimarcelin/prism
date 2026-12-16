@@ -19,6 +19,11 @@ pub enum CueTarget {
         /// Where the clip is.
         slot: Slot,
     },
+    /// Shows a vector scene, by its place in the scene bar (from 0).
+    Scene {
+        /// Index of the scene.
+        index: usize,
+    },
     /// Stops every layer.
     StopAll,
 }

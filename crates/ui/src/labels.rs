@@ -121,6 +121,7 @@ pub(crate) fn target(
         ControlTarget::LayerSolo { layer } => format!("Solo de {}", layer_name(*layer)),
         ControlTarget::LayerStop { layer } => format!("Arrêter {}", layer_name(*layer)),
         ControlTarget::Crossfader => "Crossfader".to_owned(),
+        ControlTarget::Scene { index } => format!("Scène {}", index + 1),
         ControlTarget::Dashboard { slot, slider } => {
             format!("Macro {} du clip {}", slider + 1, clip_name(*slot))
         }

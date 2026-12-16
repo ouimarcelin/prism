@@ -55,6 +55,7 @@ fn state(composition: &Composition, target: &ControlTarget) -> Option<u8> {
         }
         ControlTarget::EffectBypass { owner, index } => Some(on(!effect(owner, *index)?.bypass)),
         ControlTarget::LayerStop { .. }
+        | ControlTarget::Scene { .. }
         | ControlTarget::Tap
         | ControlTarget::Resync
         | ControlTarget::StopAll => None,

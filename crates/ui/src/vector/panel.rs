@@ -84,6 +84,51 @@ impl ControlPanel {
                         });
                 }
             });
+        let mut recall = None;
+        let mut index = index;
+        let mut scenes_edited = false;
+        let mut fresh = false;
+        egui::Panel::bottom("scene-bar")
+            .frame(theme::bar_frame(&style))
+            .exact_size(36.0)
+            .show(ui, |ui| {
+                let picked = super::scenes::scenes_bar(ui, self.document.scenes_mut(), &mut index);
+                recall = picked.recall;
+                scenes_edited = picked.edited;
+                fresh = picked.fresh;
+                for (at, rect) in picked.buttons {
+                    self.learn
+                        .cover(ui, rect, prism_core::ControlTarget::Scene { index: at });
+                }
+            });
+        if !ui.ctx().egui_wants_keyboard_input() {
+            let count = self.document.scenes().len();
+            let key = ui.ctx().input(|input| {
+                input.events.iter().find_map(|event| match event {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if !modifiers.command && !modifiers.alt && !modifiers.shift => {
+                        super::scenes::scene_of_key(*key, count)
+                    }
+                    _ => None,
+                })
+            });
+            recall = key.or(recall);
+        }
+        if scenes_edited && recall.is_none() {
+            // A scene moved in the list: the one shown goes with it.
+            self.scene_index = index;
+        }
+        if let Some(at) = recall {
+            if fresh {
+                self.scene_index = usize::MAX;
+            }
+            self.recall_scene(at);
+            index = self.scene_index;
+        }
         let mut knobs = false;
         egui::Panel::bottom("scene-macros")
             .frame(theme::bar_frame(&style))
@@ -107,6 +152,27 @@ impl ControlPanel {
         }
         self.document
             .commit_scenes(&before, self.workspace.editor.gesture_open() || knobs);
+    }
+
+    /// A controller or a cue asks for the scene at `index`: it is shown
+    /// when the window is in vector mode and the scene exists.
+    pub(crate) fn recall_scene_by_control(&mut self, index: usize) {
+        if self.vector_mode && index < self.document.scenes().len() {
+            self.recall_scene(index);
+        }
+    }
+
+    /// Shows and edits the scene at `index`, forgetting what was selected
+    /// in the one before.
+    pub(crate) fn recall_scene(&mut self, index: usize) {
+        let last = self.document.scenes().len().saturating_sub(1);
+        let index = index.min(last);
+        if index != self.scene_index {
+            self.scene_index = index;
+            self.workspace.editor.selection.clear();
+            self.workspace.editor.anchors.clear();
+            self.workspace.editor.context = None;
+        }
     }
 
     fn vector_keys(

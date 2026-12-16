@@ -16,6 +16,8 @@ pub enum Outcome {
     Tap,
     /// Start a bar.
     Resync,
+    /// Show the vector scene at this place in the scene bar.
+    ShowScene(usize),
 }
 
 /// Applies controller messages to a composition. Remembers which buttons
@@ -87,6 +89,7 @@ fn apply_target(
     let changed = Some(Outcome::Changed);
     match target {
         ControlTarget::Clip { slot } => composition.trigger_clip(*slot).ok().and(changed),
+        ControlTarget::Scene { index } => Some(Outcome::ShowScene(*index)),
         ControlTarget::Column { column } => composition.trigger_column(*column).ok().and(changed),
         ControlTarget::LayerOpacity { layer } => {
             composition.layer_mut(*layer)?.opacity = Unit::new(value);
@@ -167,6 +170,33 @@ mod tests {
             value,
             pressed: value >= 0.5,
         }
+    }
+
+    #[test]
+    fn a_scene_button_asks_for_its_scene_once_per_press() {
+        let mut comp = Composition::default();
+        learn(
+            &mut comp,
+            note(40, true).source,
+            ControlTarget::Scene { index: 4 },
+        );
+        let mut controls = Controls::default();
+        assert_eq!(
+            controls.apply(&mut comp, &note(40, true)),
+            vec![Outcome::ShowScene(4)]
+        );
+        assert!(
+            controls.apply(&mut comp, &note(40, true)).is_empty(),
+            "held"
+        );
+        assert!(
+            controls.apply(&mut comp, &note(40, false)).is_empty(),
+            "released"
+        );
+        assert_eq!(
+            controls.apply(&mut comp, &note(40, true)),
+            vec![Outcome::ShowScene(4)]
+        );
     }
 
     #[test]

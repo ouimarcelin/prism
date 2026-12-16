@@ -10,6 +10,7 @@ mod layers;
 mod macros;
 mod paint;
 mod panel;
+mod scenes;
 mod states;
 #[cfg(test)]
 mod tests;

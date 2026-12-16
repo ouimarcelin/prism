@@ -24,6 +24,17 @@ struct Multisampled {
     resolution: Resolution,
 }
 
+/// A scene drawn as one layer of a frame.
+#[derive(Clone, Copy)]
+pub struct SceneLayer<'a> {
+    /// The scene.
+    pub scene: &'a Scene,
+    /// Items of the scene changing state.
+    pub fades: &'a [StateFade],
+    /// How much of the scene shows, from 0 to 1.
+    pub opacity: f32,
+}
+
 /// Draws vector scenes into [`WORKING_FORMAT`] images.
 pub struct VectorRenderer {
     pipeline: wgpu::RenderPipeline,
@@ -266,7 +277,34 @@ impl VectorRenderer {
         target: &wgpu::TextureView,
         resolution: Resolution,
     ) {
-        let draw = draw_list_fading(scene, &mut self.cache, fades);
+        let layer = SceneLayer {
+            scene,
+            fades,
+            opacity: 1.0,
+        };
+        self.encode_layers(device, queue, encoder, &[layer], images, target, resolution);
+    }
+
+    /// Draws `layers` one over the other, the first at the back, into
+    /// `target`: the way a scene fades into another. Same rules as
+    /// [`VectorRenderer::encode`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_layers(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        layers: &[SceneLayer<'_>],
+        images: &[(MediaSource, &wgpu::TextureView)],
+        target: &wgpu::TextureView,
+        resolution: Resolution,
+    ) {
+        let mut draw = super::draw_list::Draw::default();
+        for layer in layers {
+            let mut part = draw_list_fading(layer.scene, &mut self.cache, layer.fades);
+            part.fade(layer.opacity.clamp(0.0, 1.0));
+            draw.append(part);
+        }
         let size = [resolution.width as f32, resolution.height as f32, 0.0, 0.0];
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&size));
         let has_triangles = !draw.indices.is_empty();

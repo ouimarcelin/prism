@@ -312,3 +312,121 @@ fn clicking_a_row_of_the_layers_panel_selects_the_item() {
     }
     assert!(found.is_some(), "a click on the first row selects the item");
 }
+
+fn shown(actions: &[Action]) -> Vec<Option<usize>> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Engine(Command::ShowScene(index)) => Some(*index),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A panel in vector mode with two scenes.
+fn start_with_two() -> (egui::Context, ControlPanel) {
+    let ctx = context();
+    let mut document = Document::default();
+    document.set_scenes(vec![
+        prism_core::vector::Scene::new("Un"),
+        prism_core::vector::Scene::new("Deux"),
+    ]);
+    let mut panel = ControlPanel::new(document, Vec::new()).with_vector_mode(true);
+    for _ in 0..3 {
+        frame(&ctx, &mut panel, Vec::new());
+    }
+    (ctx, panel)
+}
+
+#[test]
+fn a_digit_key_recalls_the_scene_of_that_number() {
+    let (ctx, mut panel) = start_with_two();
+    let actions = frame(&ctx, &mut panel, vec![press(Key::Num2, Modifiers::NONE)]);
+    assert!(shown(&actions).contains(&Some(1)), "{actions:?}");
+    // The key of a scene that does not exist does nothing.
+    let actions = frame(&ctx, &mut panel, vec![press(Key::Num9, Modifiers::NONE)]);
+    assert!(shown(&actions).is_empty(), "{actions:?}");
+    let actions = frame(&ctx, &mut panel, vec![press(Key::Num1, Modifiers::NONE)]);
+    assert!(shown(&actions).contains(&Some(0)), "{actions:?}");
+}
+
+#[test]
+fn a_digit_with_command_zooms_and_does_not_recall_a_scene() {
+    let (ctx, mut panel) = start_with_two();
+    let actions = frame(&ctx, &mut panel, vec![press(Key::Num2, Modifiers::COMMAND)]);
+    assert!(shown(&actions).is_empty(), "{actions:?}");
+}
+
+#[test]
+fn a_midi_note_mapped_to_a_scene_recalls_it_in_vector_mode_only() {
+    use prism_control::ControlMessage;
+    use prism_core::{ControlSource, ControlTarget};
+    let source = ControlSource::MidiNote {
+        channel: 0,
+        note: 40,
+    };
+    let message = ControlMessage {
+        source: source.clone(),
+        value: 1.0,
+        pressed: true,
+    };
+    let make = |vector: bool| {
+        let mut document = Document::default();
+        document.set_scenes(vec![
+            prism_core::vector::Scene::new("Un"),
+            prism_core::vector::Scene::new("Deux"),
+        ]);
+        prism_control::learn(
+            document.composition_mut(),
+            source.clone(),
+            ControlTarget::Scene { index: 1 },
+        );
+        ControlPanel::new(document, Vec::new()).with_vector_mode(vector)
+    };
+    let ctx = context();
+    let mut panel = make(true);
+    for _ in 0..3 {
+        frame(&ctx, &mut panel, Vec::new());
+    }
+    let mut actions = panel.control([message.clone()]);
+    actions.extend(frame(&ctx, &mut panel, Vec::new()));
+    assert!(shown(&actions).contains(&Some(1)), "{actions:?}");
+    // In grid mode the scenes are not on show: the note does nothing.
+    let mut panel = make(false);
+    for _ in 0..3 {
+        frame(&ctx, &mut panel, Vec::new());
+    }
+    let mut actions = panel.control([message]);
+    actions.extend(frame(&ctx, &mut panel, Vec::new()));
+    assert!(shown(&actions).iter().all(|s| s.is_none()), "{actions:?}");
+}
+
+#[test]
+fn a_cue_recalls_its_scene_when_the_timecode_passes_it() {
+    use prism_clock::{Timecode, TimecodeRate};
+    let at = |text| Timecode::parse(text, TimecodeRate::Fps25).unwrap();
+    let mut document = Document::default();
+    document.set_scenes(vec![
+        prism_core::vector::Scene::new("Un"),
+        prism_core::vector::Scene::new("Deux"),
+    ]);
+    document.composition_mut().timeline = prism_core::Timeline {
+        enabled: true,
+        source: prism_core::TimecodeSource::Midi,
+        cues: vec![prism_core::Cue {
+            at: at("01:00:05:00").seconds(),
+            target: prism_core::CueTarget::Scene { index: 1 },
+        }],
+    };
+    let ctx = context();
+    let mut panel = ControlPanel::new(document, Vec::new()).with_vector_mode(true);
+    for _ in 0..3 {
+        frame(&ctx, &mut panel, Vec::new());
+    }
+    panel.follow_timecode(Some(at("01:00:04:20")));
+    let early = frame(&ctx, &mut panel, Vec::new());
+    assert!(shown(&early).is_empty(), "{early:?}");
+    panel.follow_timecode(Some(at("01:00:05:01")));
+    let actions = frame(&ctx, &mut panel, Vec::new());
+    assert!(shown(&actions).contains(&Some(1)), "{actions:?}");
+}

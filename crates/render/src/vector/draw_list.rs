@@ -47,6 +47,35 @@ pub struct Draw {
     pub sources: Vec<MediaSource>,
 }
 
+impl Draw {
+    /// Puts the triangles of `other` after those of this draw, so they
+    /// are drawn over them.
+    pub fn append(&mut self, other: Draw) {
+        let base = self.vertices.len() as u32;
+        let at = self.indices.len() as u32;
+        let first_source = self.sources.len();
+        self.vertices.extend(other.vertices);
+        self.indices
+            .extend(other.indices.into_iter().map(|i| i + base));
+        self.batches
+            .extend(other.batches.into_iter().map(|b| Batch {
+                source: b.source.map(|s| s + first_source),
+                indices: b.indices.start + at..b.indices.end + at,
+            }));
+        self.sources.extend(other.sources);
+    }
+
+    /// Multiplies the opacity of every triangle by `opacity` (colours are
+    /// premultiplied).
+    pub fn fade(&mut self, opacity: f32) {
+        if opacity < 1.0 {
+            for vertex in &mut self.vertices {
+                vertex.color = vertex.color.map(|c| c * opacity);
+            }
+        }
+    }
+}
+
 struct Entry {
     key: u64,
     fill: Mesh,
@@ -596,6 +625,53 @@ mod tests {
             .chunks(3)
             .map(|t| out.vertices[t[0] as usize].color)
             .collect()
+    }
+
+    #[test]
+    fn appending_a_draw_keeps_each_batch_on_its_own_triangles_and_sources() {
+        let mut one = Scene::new("a");
+        filled(&mut one, 0.0);
+        let mut two = Scene::new("b");
+        let id = filled(&mut two, 40.0);
+        let src = camera("cam");
+        two.find_mut(id).unwrap().appearance.active_state_mut().fill = Some(Paint::Source {
+            source: src.clone(),
+        });
+        let mut cache = MeshCache::default();
+        let a = draw_list(&one, &mut cache);
+        let b = draw_list(&two, &mut cache);
+        let (av, ai) = (a.vertices.len() as u32, a.indices.len() as u32);
+        let mut all = a.clone();
+        all.append(b.clone());
+        assert_eq!(all.vertices.len(), a.vertices.len() + b.vertices.len());
+        assert_eq!(all.indices.len(), a.indices.len() + b.indices.len());
+        assert!(
+            all.indices
+                .iter()
+                .all(|i| (*i as usize) < all.vertices.len())
+        );
+        assert_eq!(all.indices[ai as usize], b.indices[0] + av);
+        let last = all.batches.last().unwrap();
+        assert_eq!(
+            last.source,
+            Some(0),
+            "the image of the second draw is its first source"
+        );
+        assert_eq!(last.indices.end, all.indices.len() as u32);
+        assert_eq!(all.sources, vec![src]);
+    }
+
+    #[test]
+    fn fading_a_draw_scales_every_channel() {
+        let mut scene = Scene::new("a");
+        filled(&mut scene, 0.0);
+        let mut draw = draw_list(&scene, &mut MeshCache::default());
+        draw.fade(0.5);
+        assert!(
+            draw.vertices
+                .iter()
+                .all(|v| v.color == [0.5, 0.0, 0.0, 0.5])
+        );
     }
 
     #[test]

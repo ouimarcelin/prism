@@ -81,6 +81,11 @@ pub enum ControlTarget {
         /// Where the clip is.
         slot: Slot,
     },
+    /// Shows a vector scene, by its place in the scene bar (from 0).
+    Scene {
+        /// Index of the scene.
+        index: usize,
+    },
     /// Launches a column.
     Column {
         /// The column.

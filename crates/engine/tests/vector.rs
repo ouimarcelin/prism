@@ -326,3 +326,47 @@ fn switching_state_fades_from_the_old_one_over_the_transition_time() {
     state.tick(Instant::now());
     assert!(near(pixel_at(&gpu, &state, 8, 8), RED));
 }
+
+fn green_scene(transition_ms: u32) -> Scene {
+    let mut scene = scene();
+    scene.transition_ms = transition_ms;
+    let id = scene.items()[0].id;
+    scene.find_mut(id).unwrap().appearance = Appearance::new(
+        Some(Paint::Solid {
+            color: [0.0, 1.0, 0.0, 1.0],
+        }),
+        None,
+    );
+    scene
+}
+
+#[test]
+fn recalling_a_scene_fades_it_in_over_the_old_one_during_its_transition_time() {
+    let Some(gpu) = gpu() else { return };
+    let mut state = EngineState::new(Arc::clone(&gpu), composition());
+    state.set_scenes(vec![scene(), green_scene(300)]);
+    state.show_scene(Some(0));
+    state.tick(Instant::now());
+    state.show_scene(Some(1));
+    state.tick(Instant::now());
+    let early = pixel_at(&gpu, &state, 8, 8);
+    assert!(
+        early[0] > 0.6 && early[1] < 0.4,
+        "still mostly red: {early:?}"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    state.tick(Instant::now());
+    assert!(near(pixel_at(&gpu, &state, 8, 8), [0.0, 1.0, 0.0, 1.0]));
+}
+
+#[test]
+fn a_scene_with_no_transition_time_is_a_cut() {
+    let Some(gpu) = gpu() else { return };
+    let mut state = EngineState::new(Arc::clone(&gpu), composition());
+    state.set_scenes(vec![scene(), green_scene(0)]);
+    state.show_scene(Some(0));
+    state.tick(Instant::now());
+    state.show_scene(Some(1));
+    state.tick(Instant::now());
+    assert!(near(pixel_at(&gpu, &state, 8, 8), [0.0, 1.0, 0.0, 1.0]));
+}

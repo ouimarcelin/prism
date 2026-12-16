@@ -95,6 +95,7 @@ pub fn osc_target(composition: &Composition, address: &str) -> Option<ControlTar
         ["prism", "tap"] => Some(ControlTarget::Tap),
         ["prism", "resync"] => Some(ControlTarget::Resync),
         ["prism", "stop"] => Some(ControlTarget::StopAll),
+        ["prism", "scene", n] => Some(ControlTarget::Scene { index: number(n)? }),
         ["prism", "column", c] => Some(ControlTarget::Column { column: column(c)? }),
         ["prism", "layer", n, "opacity"] => Some(ControlTarget::LayerOpacity { layer: layer(n)? }),
         ["prism", "layer", n, "bypass"] => Some(ControlTarget::LayerBypass { layer: layer(n)? }),
@@ -240,6 +241,17 @@ mod tests {
             args,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_scene_has_a_fixed_address_counted_from_one() {
+        let comp = Composition::default();
+        assert_eq!(
+            osc_target(&comp, "/prism/scene/3"),
+            Some(ControlTarget::Scene { index: 2 })
+        );
+        assert_eq!(osc_target(&comp, "/prism/scene/0"), None);
+        assert_eq!(osc_target(&comp, "/prism/scene/x"), None);
     }
 
     #[test]
