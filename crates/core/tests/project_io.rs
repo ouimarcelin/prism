@@ -159,6 +159,29 @@ fn newer_format_version_is_rejected() {
 }
 
 #[test]
+fn a_project_from_before_the_vector_mode_is_refused_with_a_clear_message() {
+    let json = r#"{"format_version": 1, "composition": {}}"#;
+    let error = Project::from_json(json, None).unwrap_err();
+    assert!(matches!(error, ProjectError::BeforeVectors { found: 1 }));
+    let text = error.to_string();
+    assert!(text.contains("avant le mode vectoriel"), "{text}");
+    assert!(text.contains("format 1"), "{text}");
+}
+
+#[test]
+fn stage_files_of_the_first_format_still_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("salle.prism-scene");
+    let stage = prism_core::Stage::default();
+    prism_core::save_stage(&stage, &file).unwrap();
+    let json = fs::read_to_string(&file)
+        .unwrap()
+        .replace("\"format_version\": 2", "\"format_version\": 1");
+    fs::write(&file, json).unwrap();
+    assert!(prism_core::load_stage(&file).is_ok());
+}
+
+#[test]
 fn missing_format_version_is_rejected() {
     assert!(matches!(
         Project::from_json(r#"{"composition": {}}"#, None),

@@ -147,6 +147,14 @@ impl Document {
         self.revision += 1;
     }
 
+    /// Sets the scenes of a document that has none, as part of what is
+    /// saved: a new project is not "modified" for having its first scene.
+    pub fn set_first_scenes(&mut self, scenes: Vec<Scene>) {
+        self.saved_scenes.clone_from(&scenes);
+        self.scenes = scenes;
+        self.revision += 1;
+    }
+
     /// The vector scenes, for editing. Call [`Document::commit_scenes`]
     /// with a copy taken before the edits.
     pub fn scenes_mut(&mut self) -> &mut Vec<Scene> {

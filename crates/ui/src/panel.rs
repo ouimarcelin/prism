@@ -1,23 +1,17 @@
-//! The control window: menus, clip grid, properties, crossfader and status.
+//! The control window: menus, the vector editor, the tempo and the status.
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use egui::{Key, KeyboardShortcut, Modifiers};
 use prism_clock::{BEATS_PER_BAR, TapTempo, beat_in_bar};
 use prism_control::{ControlMessage, Controls, Outcome};
-use prism_core::{
-    BAND_COUNT, Band, Bpm, ColumnId, MAX_BPM, MIN_BPM, MissingMedia, Resolution, Slot,
-};
+use prism_core::{BAND_COUNT, Band, Bpm, MAX_BPM, MIN_BPM, MissingMedia, Resolution, Slot};
 use prism_engine::{Command, EngineStatus};
 
-use crate::arrangement::arrange;
-use crate::crossfade::AutoFade;
 use crate::document::{Document, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS};
 use crate::learn::Learn;
 use crate::preferences::Preferences;
-use crate::presets::PresetStore;
 use crate::shortcuts::Shortcut;
 use crate::slider::Slider;
 use crate::theme::{self, Emphasis};
@@ -59,11 +53,6 @@ pub struct FrameInfo<'a> {
     pub status: &'a EngineStatus,
     /// Program image registered with the renderer, and its size.
     pub preview: Option<(egui::TextureId, Resolution)>,
-    /// Moving previews of the generators and effects, laid out as
-    /// [`prism_engine::preview_rect`] says.
-    pub generator_previews: Option<egui::TextureId>,
-    /// The selected cell drawn apart, for the preview monitor, and its size.
-    pub slot_preview: Option<(egui::TextureId, Resolution)>,
     /// Screens available for the output.
     pub screens: &'a [Screen],
     /// Screens showing a full-screen output.
@@ -167,56 +156,21 @@ pub(crate) fn drag_offset(ui: &egui::Ui) -> egui::Vec2 {
     )
 }
 
-/// What the top pane of the window shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TopView {
-    /// The grid of layers and clips.
-    Layers,
-    /// The keys of the selected clip's settings.
-    Timeline,
-    /// The node editor of the selected clip's patch.
-    Nodal,
-}
-
-/// Smallest size of a pane, in points.
-const PANE_MIN: f32 = 120.0;
-
 /// State of the control window around the document being edited.
 pub struct ControlPanel {
     pub(crate) document: Document,
     pub(crate) selected: Option<Slot>,
-    /// Layer or group whose name is being edited, with its name before.
-    pub(crate) renaming: Option<(crate::grid::Target, String)>,
-    /// What the effect and generator panes of the bank show, by [`crate::bank::BankKind`].
-    pub(crate) bank: [crate::bank::BankState; 2],
-    /// What the top pane shows.
-    pub(crate) top_view: TopView,
-    /// The node editor, while it shows a patch.
-    pub(crate) nodal: Option<crate::nodal::NodalView>,
-    /// Cell the engine was last asked to draw apart.
-    pub(crate) preview_asked: Option<Slot>,
-    /// The generator browser, while open.
-    pub(crate) browser: Option<crate::browser::GeneratorBrowser>,
-    /// Whether the engine was last asked to draw generator previews.
-    pub(crate) previews_asked: bool,
-    /// The sizes of the panes when a line between them was pressed.
-    pub(crate) layout_drag: Option<crate::preferences::Layout>,
     pub(crate) dialogs: Dialogs,
     pub(crate) actions: Vec<Action>,
-    pub(crate) missing_cache: (u64, HashSet<Slot>),
     pub(crate) preferences: Preferences,
     preferences_path: Option<PathBuf>,
-    pub(crate) auto_fade: Option<AutoFade>,
     tap: TapTempo,
     /// Input devices, read when the audio menu opens.
     audio_devices: Option<Vec<String>>,
-    pub(crate) presets: PresetStore,
     pub(crate) plugins: crate::plugins::PluginShelf,
     pub(crate) learn: Learn,
     controls: Controls,
     pub(crate) stage: crate::stage::StageEditor,
-    /// Whether the window shows the vector editor in place of the grid.
-    pub(crate) vector_mode: bool,
     /// The vector editor: tool, view and selection.
     pub(crate) workspace: crate::vector::workspace::Workspace,
     /// Scene being edited.
@@ -241,31 +195,19 @@ impl ControlPanel {
         Self {
             document,
             selected,
-            renaming: None,
-            bank: Default::default(),
-            preview_asked: None,
-            top_view: TopView::Layers,
-            nodal: None,
-            browser: None,
-            previews_asked: false,
-            layout_drag: None,
             dialogs: Dialogs {
                 missing,
                 ..Dialogs::default()
             },
             actions: Vec::new(),
-            missing_cache: (u64::MAX, HashSet::new()),
             preferences: Preferences::default(),
             preferences_path: None,
-            auto_fade: None,
             tap: TapTempo::default(),
             audio_devices: None,
-            presets: PresetStore::default(),
             plugins: crate::plugins::PluginShelf::default(),
             learn: Learn::default(),
             controls: Controls::default(),
             stage: crate::stage::StageEditor::default(),
-            vector_mode: false,
             workspace: crate::vector::workspace::Workspace::new(),
             scene_index: 0,
             shown_asked: Some(None),
@@ -279,12 +221,6 @@ impl ControlPanel {
     /// Uses `preferences`, saved to `path` whenever they change.
     pub fn with_preferences(mut self, preferences: Preferences, path: Option<PathBuf>) -> Self {
         self.preferences = preferences;
-        // Presets live next to the preferences.
-        self.presets = PresetStore::new(
-            path.as_ref()
-                .and_then(|path| path.parent())
-                .map(|folder| folder.join("Préréglages")),
-        );
         self.plugins = crate::plugins::PluginShelf::new(
             path.as_ref()
                 .and_then(|path| path.parent())
@@ -330,11 +266,6 @@ impl ControlPanel {
         }
     }
 
-    /// Whether something moves on its own and needs frequent redraws.
-    pub fn is_animating(&self) -> bool {
-        self.auto_fade.is_some()
-    }
-
     pub(crate) fn remember_project(&mut self) {
         if let Some(path) = self.document.path().map(std::path::Path::to_path_buf) {
             self.preferences.add_recent(&path);
@@ -359,10 +290,7 @@ impl ControlPanel {
 
     /// Places files dropped on the window, from the selected slot.
     pub fn drop_files(&mut self, files: &[PathBuf]) {
-        let Some(start) = self.selected.or_else(|| first_slot(&self.document)) else {
-            return;
-        };
-        if self.document.import(files, start) == 0 {
+        if self.import_media(files) == 0 {
             self.dialogs.message = Some(format!(
                 "Aucun média reconnu. Formats acceptés : {}, {}, ou un dossier d'images PNG.",
                 VIDEO_EXTENSIONS.join(", "),
@@ -371,23 +299,27 @@ impl ControlPanel {
         }
     }
 
+    /// Puts the media of `files` in the scene being edited, one shape each.
+    /// Returns how many were recognised.
+    pub(crate) fn import_media(&mut self, files: &[PathBuf]) -> usize {
+        self.ensure_scene();
+        let before = self.document.scenes().to_vec();
+        let index = self.scene_index;
+        let added = self
+            .document
+            .scenes_mut()
+            .get_mut(index)
+            .map_or(0, |scene| crate::vector::import::import_into(scene, files));
+        self.document.commit_scenes(&before, false);
+        added
+    }
+
     /// Applies a shortcut typed in a window without interface, such as the
     /// output window.
     pub fn shortcut(&mut self, shortcut: Shortcut) {
         let before = self.document.composition().clone();
         match shortcut {
-            Shortcut::TriggerColumn(index) => {
-                let column = self
-                    .document
-                    .composition()
-                    .columns()
-                    .get(index)
-                    .map(|c| c.id());
-                if let Some(column) = column {
-                    let _ = self.document.composition_mut().trigger_column(column);
-                }
-            }
-            Shortcut::StopAll => self.document.composition_mut().stop_all(),
+            Shortcut::RecallScene(index) => self.recall_scene_by_control(index),
             Shortcut::ToggleOutput => self.actions.push(Action::ToggleOutput),
             Shortcut::CloseOutput => self.actions.push(Action::CloseOutput),
             Shortcut::Quit => {
@@ -536,7 +468,6 @@ impl ControlPanel {
         theme::set_light(ui.ctx(), self.preferences.light_theme);
         self.learn.refresh(&self.document.composition().mappings);
         self.keyboard(ui.ctx());
-        self.refresh_missing();
 
         let style = ui.style().clone();
         egui::Panel::top("menu")
@@ -546,40 +477,12 @@ impl ControlPanel {
             .frame(theme::bar_frame(&style))
             .resizable(false)
             .show(ui, |ui| self.transport(ui, frame.status, &frame.audio));
-        if self.vector_mode {
-            self.vector_panes(ui, frame);
-        } else {
-            self.panes(ui, frame);
-        }
+        self.vector_panes(ui, frame);
         self.follow_scene_shown();
         self.dialogs(ui.ctx());
-        self.generator_browser(ui.ctx(), frame.generator_previews);
-        // The engine draws the selected cell apart for the preview monitor.
-        if !self.vector_mode && self.selected != self.preview_asked {
-            self.preview_asked = self.selected;
-            self.actions
-                .push(Action::Engine(Command::PreviewSlot(self.selected)));
-        }
 
         self.document.commit(&before);
         std::mem::take(&mut self.actions)
-    }
-
-    /// Recomputes the slots whose media is missing when the document changed.
-    fn refresh_missing(&mut self) {
-        if self.missing_cache.0 != self.document.revision() {
-            let missing = self
-                .document
-                .missing_media()
-                .into_iter()
-                .map(|m| m.slot)
-                .collect();
-            self.missing_cache = (self.document.revision(), missing);
-        }
-    }
-
-    pub(crate) fn is_missing(&self, slot: Slot) -> bool {
-        self.missing_cache.1.contains(&slot)
     }
 
     /// Cmd+Z undoes the last edit, Cmd+Shift+Z redoes it; text fields keep
@@ -630,46 +533,7 @@ impl ControlPanel {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        if self.vector_mode {
-            self.vector_undo_keys(ctx);
-            return;
-        }
-        self.undo_keys(ctx);
-        let keys: Vec<(Key, bool)> = ctx.input(|input| {
-            input
-                .events
-                .iter()
-                .filter_map(|event| match event {
-                    egui::Event::Key {
-                        key,
-                        pressed,
-                        repeat: false,
-                        modifiers,
-                        ..
-                    } if !modifiers.command && !modifiers.alt && !modifiers.ctrl => {
-                        Some((*key, *pressed))
-                    }
-                    _ => None,
-                })
-                .collect()
-        });
-        for (key, pressed) in keys {
-            // Learned keys go first; the others keep their usual action.
-            if self.key(key.name(), pressed) || !pressed {
-                continue;
-            }
-            let shortcut = match key {
-                Key::Space => Some(Shortcut::StopAll),
-                Key::Escape => Some(Shortcut::CloseOutput),
-                Key::F => Some(Shortcut::ToggleOutput),
-                Key::T => Some(Shortcut::TapTempo),
-                Key::R => Some(Shortcut::Resync),
-                other => digit(other).map(Shortcut::TriggerColumn),
-            };
-            if let Some(shortcut) = shortcut {
-                self.shortcut(shortcut);
-            }
-        }
+        self.vector_undo_keys(ctx);
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui, frame: &FrameInfo<'_>) {
@@ -725,20 +589,11 @@ impl ControlPanel {
                 }
                 ui.separator();
                 if ui.button("Importer des médias…").clicked() {
-                    self.import_dialog(self.selected.or_else(|| first_slot(&self.document)));
+                    self.import_dialog();
                     ui.close();
                 }
                 if ui.button("Importer une séquence d'images…").clicked() {
-                    self.import_sequence_dialog(
-                        self.selected.or_else(|| first_slot(&self.document)),
-                    );
-                    ui.close();
-                }
-                if ui.button("Médias manquants…").clicked() {
-                    self.dialogs.missing = self.document.missing_media();
-                    if self.dialogs.missing.is_empty() {
-                        self.dialogs.message = Some("Tous les médias sont présents.".into());
-                    }
+                    self.import_sequence_dialog();
                     ui.close();
                 }
                 ui.separator();
@@ -781,34 +636,17 @@ impl ControlPanel {
                     ui.close();
                 }
             });
-            ui.menu_button("Composition", |ui| {
+            ui.menu_button("Scène", |ui| {
                 if ui.button("Réglages…").clicked() {
                     self.dialogs.composition = true;
                 }
                 if ui
                     .button("Timecode…")
-                    .on_hover_text("Repères qui lancent colonnes et clips au timecode MIDI reçu")
+                    .on_hover_text("Repères qui rappellent des scènes au timecode MIDI reçu")
                     .clicked()
                 {
                     self.dialogs.timecode = true;
                     ui.close();
-                }
-                ui.separator();
-                if ui.button("Ajouter une couche").clicked() {
-                    let number = self.document.composition().layers().len() + 1;
-                    self.document
-                        .composition_mut()
-                        .add_layer(format!("Couche {number}"));
-                }
-                if ui.button("Ajouter une colonne").clicked() {
-                    let number = self.document.composition().columns().len() + 1;
-                    self.document
-                        .composition_mut()
-                        .add_column(format!("Colonne {number}"));
-                }
-                ui.separator();
-                if ui.button("Tout arrêter").clicked() {
-                    self.document.composition_mut().stop_all();
                 }
             });
             settings_menu("Sortie").ui(ui, |ui| {
@@ -888,22 +726,6 @@ impl ControlPanel {
                 {
                     self.preferences.ndi_output = ndi;
                     self.save_preferences();
-                }
-            });
-            settings_menu("Affichage").ui(ui, |ui| {
-                if ui
-                    .selectable_label(self.vector_mode, "Éditeur vectoriel")
-                    .clicked()
-                {
-                    self.vector_mode = true;
-                    ui.close();
-                }
-                if ui
-                    .selectable_label(!self.vector_mode, "Grille de clips (ancienne)")
-                    .clicked()
-                {
-                    self.vector_mode = false;
-                    ui.close();
                 }
             });
             settings_menu("Contrôle").ui(ui, |ui| self.control_menu(ui, &frame.midi));
@@ -1164,123 +986,11 @@ impl ControlPanel {
         }
     }
 
-    /// Duration of the automatic crossfade, as the interface says it.
-    fn crossfade_text(&self, seconds: f32) -> String {
-        if self.preferences.crossfade_on_beats {
-            format!(
-                "{} temps ({seconds:.1} s)",
-                self.preferences.crossfade_beats
-            )
-        } else {
-            format!("{seconds:.1} s")
-        }
-    }
-
-    /// Duration of the automatic crossfade, in seconds or in beats.
-    fn crossfade_duration(&mut self, ui: &mut egui::Ui) {
-        let preferences = &mut self.preferences;
-        let field = if preferences.crossfade_on_beats {
-            ui.add(
-                egui::DragValue::new(&mut preferences.crossfade_beats)
-                    .range(1.0..=64.0)
-                    .speed(0.1)
-                    .fixed_decimals(0)
-                    .suffix(" temps"),
-            )
-        } else {
-            ui.add(
-                egui::DragValue::new(&mut preferences.crossfade_seconds)
-                    .range(0.0..=60.0)
-                    .speed(0.05)
-                    .suffix(" s"),
-            )
-        }
-        .on_hover_text("Durée du fondu automatique");
-        let unit = ui
-            .selectable_label(preferences.crossfade_on_beats, "au tempo")
-            .on_hover_text("Compter le fondu automatique en temps, au tempo de la composition");
-        if unit.clicked() {
-            preferences.crossfade_on_beats = !preferences.crossfade_on_beats;
-        }
-        if field.drag_stopped() || field.lost_focus() || unit.clicked() {
-            self.save_preferences();
-        }
-    }
-
     fn transport(&mut self, ui: &mut egui::Ui, status: &EngineStatus, audio: &AudioStatus) {
-        let dt = ui.input(|input| input.stable_dt).min(0.1);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             self.tempo(ui, status);
             self.audio_meter(ui, audio);
-            ui.separator();
-            let bpm = self.document.composition().tempo.get();
-            let seconds = self.preferences.crossfade_duration(bpm);
-            let duration = self.crossfade_text(seconds);
-            let start = self.document.composition().crossfader.position.get();
-            let mut fade_to = None;
-            if ui
-                .button("◀ A")
-                .on_hover_text(format!("Crossfader vers A en {duration}"))
-                .clicked()
-            {
-                fade_to = Some(0.0);
-            }
-            ui.label(egui::RichText::new("A").semibold());
-            let crossfader = &mut self.document.composition_mut().crossfader;
-            let mut position = crossfader.position.get();
-            // A slider takes its length from the spacing, not from its size.
-            ui.spacing_mut().slider_width = 320.0;
-            let slider = Slider::new(&mut position, 0.0..=1.0)
-                .show_value(false)
-                .origin(0.5);
-            let response = ui
-                .add(slider)
-                .on_hover_text("Crossfader : double-clic pour centrer");
-            if response.double_clicked() {
-                position = 0.5;
-            }
-            // Touching the crossfader stops an automatic move.
-            if response.dragged() || response.double_clicked() {
-                self.auto_fade = None;
-            }
-            if let Some(fade) = &mut self.auto_fade {
-                let (next, done) = fade.step(dt);
-                position = next;
-                if done {
-                    self.auto_fade = None;
-                }
-            }
-            crossfader.position = prism_core::Unit::new(position);
-            self.learn
-                .cover(ui, response.rect, prism_core::ControlTarget::Crossfader);
-            ui.label(egui::RichText::new("B").semibold());
-            if ui
-                .button("B ▶")
-                .on_hover_text(format!("Crossfader vers B en {duration}"))
-                .clicked()
-            {
-                fade_to = Some(1.0);
-            }
-            egui::ComboBox::from_id_salt("crossfader curve")
-                .selected_text(crate::labels::curve(crossfader.curve))
-                .show_ui(ui, |ui| {
-                    for curve in [
-                        prism_core::CrossfaderCurve::FullCenter,
-                        prism_core::CrossfaderCurve::Linear,
-                        prism_core::CrossfaderCurve::EqualPower,
-                    ] {
-                        ui.selectable_value(
-                            &mut crossfader.curve,
-                            curve,
-                            crate::labels::curve(curve),
-                        );
-                    }
-                });
-            self.crossfade_duration(ui);
-            if let Some(target) = fade_to {
-                self.auto_fade = Some(AutoFade::new(start, target, seconds));
-            }
         });
         // On its own line, so the controls above never push it out.
         ui.horizontal(|ui| {
@@ -1292,10 +1002,6 @@ impl ControlPanel {
             .on_hover_text(STATUS_HELP);
         });
         ui.add_space(2.0);
-    }
-
-    pub(crate) fn trigger_column(&mut self, column: ColumnId) {
-        let _ = self.document.composition_mut().trigger_column(column);
     }
 
     // File operations.
@@ -1411,29 +1117,21 @@ impl ControlPanel {
         }
     }
 
-    pub(crate) fn import_dialog(&mut self, start: Option<Slot>) {
-        let Some(start) = start else {
-            return;
-        };
+    pub(crate) fn import_dialog(&mut self) {
         if let Some(files) = rfd::FileDialog::new()
             .add_filter("Vidéos et images", &media_extensions())
             .pick_files()
         {
-            self.document.import(&files, start);
-            self.selected = Some(start);
+            self.import_media(&files);
         }
     }
 
-    pub(crate) fn import_sequence_dialog(&mut self, start: Option<Slot>) {
-        let Some(start) = start else {
-            return;
-        };
+    pub(crate) fn import_sequence_dialog(&mut self) {
         if let Some(folder) = rfd::FileDialog::new()
             .set_title("Dossier d'images PNG")
             .pick_folder()
         {
-            self.document.import(&[folder], start);
-            self.selected = Some(start);
+            self.import_media(&[folder]);
         }
     }
 
@@ -1485,21 +1183,6 @@ fn first_slot(document: &Document) -> Option<Slot> {
     let layer = composition.layers().last()?;
     let column = composition.columns().first()?;
     Some(Slot::new(layer.id(), column.id()))
-}
-
-fn digit(key: Key) -> Option<usize> {
-    let digits = [
-        Key::Num1,
-        Key::Num2,
-        Key::Num3,
-        Key::Num4,
-        Key::Num5,
-        Key::Num6,
-        Key::Num7,
-        Key::Num8,
-        Key::Num9,
-    ];
-    digits.iter().position(|candidate| *candidate == key)
 }
 
 /// Explanation of the counters of the status line.
@@ -1598,228 +1281,6 @@ fn settings_menu(title: &str) -> egui::containers::menu::MenuButton<'_> {
         egui::containers::menu::MenuConfig::new()
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
     )
-}
-
-/// A line between two panes that the pointer drags along `axis` (0: x, 1:
-/// y). Returns the pointer's way since the press while dragged, and
-/// whether the drag just ended.
-fn splitter(ui: &egui::Ui, id: &str, line: egui::Rect, axis: usize) -> (Option<f32>, bool) {
-    let grip = if axis == 0 {
-        line.expand2(egui::vec2(4.0, 0.0))
-    } else {
-        line.expand2(egui::vec2(0.0, 4.0))
-    };
-    let response = ui.interact(grip, egui::Id::new(("splitter", id)), egui::Sense::drag());
-    let active = response.hovered() || response.dragged();
-    if active {
-        ui.ctx().set_cursor_icon(if axis == 0 {
-            egui::CursorIcon::ResizeHorizontal
-        } else {
-            egui::CursorIcon::ResizeVertical
-        });
-    }
-    let palette = theme::palette(ui);
-    let stroke = egui::Stroke::new(
-        if active { 2.0 } else { 1.0 },
-        if active {
-            palette.brand
-        } else {
-            ui.visuals().widgets.noninteractive.bg_stroke.color
-        },
-    );
-    if axis == 0 {
-        ui.painter().vline(line.center().x, line.y_range(), stroke);
-    } else {
-        ui.painter().hline(line.x_range(), line.center().y, stroke);
-    }
-    let moved = follow_drag(ui, &response, 0.0).map(|_| drag_offset(ui)[axis]);
-    (moved, response.drag_stopped())
-}
-
-/// A child of `ui` drawn in `rect` on `fill`, inside `margin`; content wider
-/// or taller than `rect` is clipped, never pushes the layout.
-fn pane(ui: &mut egui::Ui, id: &str, rect: egui::Rect, frame: egui::Frame) -> egui::Ui {
-    ui.painter().rect_filled(rect, 0.0, frame.fill);
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt(id)
-            .max_rect(rect.shrink2(frame.inner_margin.sum() / 2.0))
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    child.set_clip_rect(rect.intersect(ui.clip_rect()));
-    child
-}
-
-impl ControlPanel {
-    /// The panes of the window: the macros on top; under them the output,
-    /// the layer and, in a right column, the generators above the effects;
-    /// at the bottom the layers and the parameters. Every line between
-    /// panes is dragged; the sizes are kept.
-    fn panes(&mut self, ui: &mut egui::Ui, frame: &FrameInfo<'_>) {
-        let style = ui.style().clone();
-        let area = ui.available_rect_before_wrap();
-        ui.allocate_rect(area, egui::Sense::hover());
-        let rects = arrange(area, &self.preferences.layout, PANE_MIN);
-        let canvas = theme::canvas_frame(&style);
-        let side = theme::side_frame(&style);
-
-        let mut macros_ui = pane(ui, "macros", rects.macros, side);
-        self.macros_bar(&mut macros_ui);
-        let mut output_ui = pane(ui, "output monitor", rects.output, side);
-        crate::inspector::output_monitor(&mut output_ui, frame);
-        let mut layer_ui = pane(ui, "layer monitor", rects.layer, side);
-        self.preview_monitor(&mut layer_ui, frame);
-        let mut generator_ui = pane(ui, "generators", rects.generator, side);
-        self.generator_bank(&mut generator_ui, frame.generator_previews);
-        let mut effect_ui = pane(ui, "effect bank", rects.effect, side);
-        self.effect_bank(&mut effect_ui, frame.generator_previews);
-        let mut layers_ui = pane(ui, "layers", rects.layers, canvas);
-        layers_ui.horizontal(|ui| {
-            for (view, label) in [
-                (TopView::Layers, "Calques"),
-                (TopView::Timeline, "Timeline"),
-                (TopView::Nodal, "Nodal"),
-            ] {
-                if ui.selectable_label(self.top_view == view, label).clicked() {
-                    self.top_view = view;
-                }
-            }
-        });
-        layers_ui.add_space(4.0);
-        match self.top_view {
-            TopView::Layers => self.grid(&mut layers_ui, frame.status),
-            TopView::Timeline => self.keyframes_panel(&mut layers_ui, frame.status),
-            TopView::Nodal => self.nodal_panel(&mut layers_ui),
-        }
-        let mut parameter_ui = pane(ui, "parameter", rects.parameter, side);
-        parameter_ui.label(egui::RichText::new("Paramètre").semibold());
-        egui::ScrollArea::vertical()
-            .id_salt("parameter panel")
-            .auto_shrink([false, false])
-            .show(&mut parameter_ui, |ui| {
-                self.settings_body(ui, frame);
-                ui.separator();
-                ui.label(egui::RichText::new("Effets de la sélection").heading());
-                self.effects_body(ui);
-            });
-
-        // Lines between panes.
-        let mut stopped = false;
-        let layout = &mut self.preferences.layout;
-        let rest = area.bottom() - rects.macros.bottom();
-        let (moved, done) = splitter(
-            ui,
-            "macros",
-            egui::Rect::from_x_y_ranges(
-                area.x_range(),
-                rects.macros.bottom()..=rects.macros.bottom(),
-            ),
-            1,
-        );
-        if let Some(dy) = moved {
-            let start = self
-                .layout_drag
-                .get_or_insert_with(|| layout.clone())
-                .macros;
-            layout.macros = (start + dy / area.height()).clamp(0.05, 0.35);
-        }
-        stopped |= done;
-        let (moved, done) = splitter(
-            ui,
-            "rows",
-            egui::Rect::from_x_y_ranges(
-                area.x_range(),
-                rects.output.bottom()..=rects.output.bottom(),
-            ),
-            1,
-        );
-        if let Some(dy) = moved {
-            let start = self.layout_drag.get_or_insert_with(|| layout.clone()).top;
-            layout.top = (start + dy / rest.max(1.0)).clamp(0.15, 0.85);
-        }
-        stopped |= done;
-        // The line before the right column runs through both rows.
-        let edges = [
-            (
-                rects.output.right(),
-                rects.output.top(),
-                rects.output.bottom(),
-            ),
-            (rects.layer.right(), rects.layer.top(), area.bottom()),
-        ];
-        for (index, (x, top, bottom)) in edges.into_iter().enumerate() {
-            let (moved, done) = splitter(
-                ui,
-                ["column 1", "column 2"][index],
-                egui::Rect::from_x_y_ranges(x..=x, top..=bottom),
-                0,
-            );
-            if let Some(dx) = moved {
-                let start = self
-                    .layout_drag
-                    .get_or_insert_with(|| layout.clone())
-                    .widths;
-                let total: f32 = start.iter().sum::<f32>().max(1e-3);
-                let share = dx / area.width().max(1.0) * total;
-                let low = 0.08 * total;
-                let pair = start[index] + start[index + 1];
-                let left = (start[index] + share).clamp(low, (pair - low).max(low));
-                layout.widths[index] = left;
-                layout.widths[index + 1] = pair - left;
-            }
-            stopped |= done;
-        }
-        let (moved, done) = splitter(
-            ui,
-            "bank",
-            egui::Rect::from_x_y_ranges(
-                rects.generator.x_range(),
-                rects.generator.bottom()..=rects.generator.bottom(),
-            ),
-            1,
-        );
-        if let Some(dy) = moved {
-            let start = self
-                .layout_drag
-                .get_or_insert_with(|| layout.clone())
-                .generators;
-            let height = (rects.generator.height() + rects.effect.height()).max(1.0);
-            layout.generators = (start + dy / height).clamp(0.2, 0.8);
-        }
-        stopped |= done;
-        if stopped {
-            self.layout_drag = None;
-            self.save_preferences();
-        }
-    }
-
-    /// The selected cell, drawn apart with its own effects.
-    fn preview_monitor(&mut self, ui: &mut egui::Ui, frame: &FrameInfo<'_>) {
-        let name = self
-            .selected
-            .and_then(|slot| self.document.composition().clip(slot))
-            .map(|clip| clip.name.clone());
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Calque").semibold());
-            if let Some(name) = &name {
-                ui.label(egui::RichText::new(name).weak());
-            }
-        });
-        match (&name, frame.slot_preview) {
-            (Some(_), Some((texture, resolution))) => {
-                crate::inspector::fit_image(ui, texture, resolution, 0.0);
-            }
-            (Some(_), None) => {
-                ui.label(egui::RichText::new("Aperçu en préparation…").weak());
-            }
-            (None, _) => {
-                ui.label(
-                    egui::RichText::new("Sélectionnez un clip pour le voir avant de le lancer.")
-                        .weak(),
-                );
-            }
-        }
-    }
 }
 
 #[cfg(test)]

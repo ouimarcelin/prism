@@ -24,16 +24,6 @@ fn input(events: Vec<Event>) -> RawInput {
     }
 }
 
-fn key(key: Key) -> Event {
-    Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: Modifiers::NONE,
-    }
-}
-
 /// Runs one frame and returns the actions.
 fn frame(
     ctx: &egui::Context,
@@ -58,8 +48,6 @@ fn frame(
     let info = FrameInfo {
         status,
         preview: None,
-        generator_previews: None,
-        slot_preview: None,
         screens: &screens,
         output_screens: &[1],
         audio: Default::default(),
@@ -118,58 +106,28 @@ fn draws_every_part_without_panicking() {
 }
 
 #[test]
-fn draws_effect_chains_without_changing_them() {
-    let (mut document, slot) = sample_document();
-    let composition = document.composition_mut();
+fn draws_scene_effects_without_changing_them() {
+    let mut scene = prism_core::vector::Scene::new("s");
     let mut blur = Effect::new("blur");
     blur.set_param("radius", 12.0);
-    composition.clip_mut(slot).unwrap().effects = vec![blur, Effect::new("mirror")];
     let mut bypassed = Effect::new("color");
     bypassed.bypass = true;
-    composition.layer_mut(slot.layer).unwrap().effects = vec![bypassed];
-    composition.effects = vec![Effect::new("from a later version")];
-    let saved = composition.clone();
-    let document = Document::new(saved.clone());
-
+    scene.effects = vec![
+        blur,
+        Effect::new("mirror"),
+        bypassed,
+        Effect::new("from a later version"),
+    ];
+    let mut document = Document::default();
+    document.set_first_scenes(vec![scene.clone()]);
     let mut panel = ControlPanel::new(document, Vec::new());
     let ctx = context();
-    let status = playing_status(slot);
+    let status = EngineStatus::default();
     for _ in 0..3 {
         frame(&ctx, &mut panel, &status, Vec::new());
     }
     // Showing settings does not write their defaults into the project.
-    assert_eq!(panel.document().composition(), &saved);
-    assert!(!panel.document().is_dirty());
-}
-
-#[test]
-fn digit_keys_trigger_columns_and_space_stops() {
-    let (document, slot) = sample_document();
-    let mut panel = ControlPanel::new(document, Vec::new());
-    let ctx = context();
-    let status = EngineStatus::default();
-    frame(&ctx, &mut panel, &status, Vec::new());
-
-    frame(&ctx, &mut panel, &status, vec![key(Key::Space)]);
-    assert!(
-        panel
-            .document()
-            .composition()
-            .active_clip(slot.layer)
-            .is_none()
-    );
-
-    let revision = panel.document().revision();
-    frame(&ctx, &mut panel, &status, vec![key(Key::Num1)]);
-    assert!(
-        panel
-            .document()
-            .composition()
-            .active_clip(slot.layer)
-            .is_some()
-    );
-    assert!(panel.document().revision() > revision);
-    // Playback is not an unsaved change.
+    assert_eq!(panel.document().scenes(), [scene]);
     assert!(!panel.document().is_dirty());
 }
 
@@ -177,17 +135,7 @@ fn digit_keys_trigger_columns_and_space_stops() {
 fn output_shortcuts_become_actions() {
     let (document, _) = sample_document();
     let mut panel = ControlPanel::new(document, Vec::new());
-    let ctx = context();
-    let status = EngineStatus::default();
-    // Like the application, start with a frame without input: keys sent in
-    // the very first frame of a context are not seen.
-    frame(&ctx, &mut panel, &status, Vec::new());
-    let actions = frame(&ctx, &mut panel, &status, vec![key(Key::F)]);
-    assert!(matches!(actions.as_slice(), [Action::ToggleOutput]));
-    let actions = frame(&ctx, &mut panel, &status, vec![key(Key::Escape)]);
-    assert!(matches!(actions.as_slice(), [Action::CloseOutput]));
-
-    // The same shortcuts typed in the output window.
+    // The shortcuts typed in the output window.
     panel.shortcut(Shortcut::ToggleOutput);
     assert!(matches!(
         panel.take_actions().as_slice(),
@@ -196,21 +144,16 @@ fn output_shortcuts_become_actions() {
 }
 
 #[test]
-fn dropped_videos_go_to_the_selected_slot() {
+fn dropped_videos_become_shapes_of_the_scene() {
     let mut panel = ControlPanel::new(Document::default(), Vec::new());
-    panel.drop_files(&[PathBuf::from("/media/a.mov"), PathBuf::from("/media/b.mov")]);
-    let composition = panel.document().composition();
-    let top = composition.layers().last().unwrap().id();
-    let names: Vec<_> = composition.columns()[..2]
-        .iter()
-        .map(|column| {
-            composition
-                .clip(Slot::new(top, column.id()))
-                .unwrap()
-                .name
-                .clone()
-        })
-        .collect();
+    panel.drop_files(&[
+        PathBuf::from("/media/a.mov"),
+        PathBuf::from("/media/b.mov"),
+        PathBuf::from("/media/notes.txt"),
+    ]);
+    let scenes = panel.document().scenes();
+    assert_eq!(scenes.len(), 1);
+    let names: Vec<_> = scenes[0].items().iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names, ["a", "b"]);
     assert!(panel.document().is_dirty());
     assert!(panel.title().ends_with("(modifié)"));
@@ -237,16 +180,6 @@ fn missing_media_dialog_is_drawn() {
     let ctx = context();
     for _ in 0..2 {
         frame(&ctx, &mut panel, &EngineStatus::default(), Vec::new());
-    }
-}
-
-fn released(key: Key) -> Event {
-    Event::Key {
-        key,
-        physical_key: None,
-        pressed: false,
-        repeat: false,
-        modifiers: Modifiers::NONE,
     }
 }
 
@@ -288,84 +221,6 @@ fn command_q_quits_or_asks_first() {
 }
 
 #[test]
-fn crossfader_moves_on_its_own_when_asked() {
-    use prism_ui::Preferences;
-
-    let preferences = Preferences {
-        crossfade_seconds: 0.5,
-        ..Preferences::default()
-    };
-    let mut panel =
-        ControlPanel::new(Document::default(), Vec::new()).with_preferences(preferences, None);
-    let ctx = context();
-    let status = EngineStatus::default();
-    frame(&ctx, &mut panel, &status, Vec::new());
-    assert!(!panel.is_animating());
-
-    // Click "B ▶": find it by its label.
-    let clicked = click_button(&ctx, &mut panel, &status, "B ▶");
-    assert!(clicked);
-    assert!(panel.is_animating());
-    for _ in 0..120 {
-        frame(&ctx, &mut panel, &status, Vec::new());
-        if !panel.is_animating() {
-            break;
-        }
-    }
-    assert!(!panel.is_animating());
-    assert_eq!(
-        panel.document().composition().crossfader.position.get(),
-        1.0
-    );
-}
-
-/// Clicks the first widget labelled `text`. Returns whether one was found.
-fn click_button(
-    ctx: &egui::Context,
-    panel: &mut ControlPanel,
-    status: &EngineStatus,
-    text: &str,
-) -> bool {
-    // Draw a frame and find the text shape of the widget.
-    let mut target = None;
-    let screens: [Screen; 0] = [];
-    let info = FrameInfo {
-        status,
-        preview: None,
-        generator_previews: None,
-        slot_preview: None,
-        screens: &screens,
-        output_screens: &[],
-        audio: Default::default(),
-        midi: Default::default(),
-    };
-    let mut output = ctx.run_ui(input(Vec::new()), |ui| {
-        panel.ui(ui, &info);
-    });
-    output.textures_delta.clear();
-    for shape in &output.shapes {
-        if let egui::epaint::Shape::Text(text_shape) = &shape.shape
-            && text_shape.galley.text() == text
-        {
-            target = Some(text_shape.visual_bounding_rect().center());
-        }
-    }
-    let Some(position) = target else {
-        return false;
-    };
-    let press = |pressed| Event::PointerButton {
-        pos: position,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::NONE,
-    };
-    frame(ctx, panel, status, vec![Event::PointerMoved(position)]);
-    frame(ctx, panel, status, vec![press(true)]);
-    frame(ctx, panel, status, vec![press(false)]);
-    true
-}
-
-#[test]
 fn tap_tempo_and_resync_reach_the_engine() {
     let (document, _) = sample_document();
     let mut panel = ControlPanel::new(document, Vec::new());
@@ -373,19 +228,17 @@ fn tap_tempo_and_resync_reach_the_engine() {
     let status = EngineStatus::default();
     frame(&ctx, &mut panel, &status, Vec::new());
 
-    // Each tap presses and releases T: a key pressed again without being
-    // released counts as an automatic repeat.
-    let tap = || vec![key(Key::T), released(Key::T)];
-
     // A first tap puts a beat on itself at the current tempo.
-    let actions = frame(&ctx, &mut panel, &status, tap());
+    panel.shortcut(Shortcut::TapTempo);
+    let actions = panel.take_actions();
     assert!(
         matches!(actions.as_slice(), [Action::Engine(Command::Tap { bpm, .. })] if *bpm == 120.0),
         "{actions:?}"
     );
     // A second tap, a few milliseconds later: far too fast, the tempo stops
     // at the maximum, in the document and in the command.
-    let actions = frame(&ctx, &mut panel, &status, tap());
+    panel.shortcut(Shortcut::TapTempo);
+    let actions = panel.take_actions();
     assert!(
         matches!(actions.as_slice(), [Action::Engine(Command::Tap { bpm, .. })] if *bpm == prism_core::MAX_BPM),
         "{actions:?}"
@@ -396,7 +249,8 @@ fn tap_tempo_and_resync_reach_the_engine() {
     );
     assert!(panel.document().is_dirty());
 
-    let actions = frame(&ctx, &mut panel, &status, vec![key(Key::R)]);
+    panel.shortcut(Shortcut::Resync);
+    let actions = panel.take_actions();
     assert!(
         matches!(actions.as_slice(), [Action::Engine(Command::Resync { .. })]),
         "{actions:?}"
@@ -435,41 +289,47 @@ fn the_midi_clock_drives_the_tempo_when_followed() {
     assert!(!panel.document().can_undo());
 }
 
-/// The criterion of phase 5, second half: a clip starts at the right
-/// timecode.
+/// A scene starts at the right timecode.
 #[test]
-fn a_cue_starts_its_column_when_the_timecode_passes_it() {
+fn a_cue_shows_its_scene_when_the_timecode_passes_it() {
     use prism_clock::{Timecode, TimecodeRate};
-    let (mut document, slot) = sample_document();
-    document.composition_mut().stop_all();
+    use prism_core::vector::Scene;
+    let mut document = Document::default();
+    document.set_first_scenes(vec![Scene::new("A"), Scene::new("B")]);
     let at = |text| Timecode::parse(text, TimecodeRate::Fps25).unwrap();
     document.composition_mut().timeline = prism_core::Timeline {
         enabled: true,
         source: prism_core::TimecodeSource::Midi,
         cues: vec![prism_core::Cue {
             at: at("01:00:05:00").seconds(),
-            target: prism_core::CueTarget::Column {
-                column: slot.column,
-            },
+            target: prism_core::CueTarget::Scene { index: 1 },
         }],
     };
     let mut panel = ControlPanel::new(document, Vec::new());
-    let playing = |panel: &ControlPanel| {
-        panel
-            .document()
-            .composition()
-            .active_clip(slot.layer)
-            .is_some()
+    let ctx = context();
+    let status = EngineStatus::default();
+    let shown = |actions: &[Action]| {
+        actions.iter().rev().find_map(|action| match action {
+            Action::Engine(Command::ShowScene(index)) => Some(*index),
+            _ => None,
+        })
     };
+    let actions = frame(&ctx, &mut panel, &status, Vec::new());
+    assert_eq!(shown(&actions), Some(Some(0)));
+
     panel.follow_timecode(Some(at("01:00:04:20")));
     panel.follow_timecode(Some(at("01:00:04:24")));
-    assert!(!playing(&panel), "one frame early");
+    assert_eq!(
+        shown(&frame(&ctx, &mut panel, &status, Vec::new())),
+        None,
+        "one frame early"
+    );
     panel.follow_timecode(Some(at("01:00:05:00")));
-    assert!(playing(&panel), "on time");
-    // A jump back over the cue does not launch it again.
-    panel.shortcut(Shortcut::StopAll);
+    let actions = frame(&ctx, &mut panel, &status, Vec::new());
+    assert_eq!(shown(&actions), Some(Some(1)), "on time");
+    // A jump back over the cue does not show it again.
     panel.follow_timecode(Some(at("01:00:04:00")));
     panel.follow_timecode(None);
     panel.follow_timecode(Some(at("01:00:06:00")));
-    assert!(!playing(&panel));
+    assert_eq!(shown(&frame(&ctx, &mut panel, &status, Vec::new())), None);
 }

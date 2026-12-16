@@ -135,23 +135,31 @@ impl ControlPanel {
     }
 
     fn composition_settings(&mut self, ctx: &egui::Context) {
+        if !self.dialogs.composition {
+            return;
+        }
         let mut open = self.dialogs.composition;
-        egui::Window::new("Réglages de la composition")
+        let index = self.scene_index;
+        let before = self.document.scenes().to_vec();
+        egui::Window::new("Réglages de la scène")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                let composition = self.document.composition_mut();
-                egui::Grid::new("composition settings")
+                let Some(scene) = self.document.scenes_mut().get_mut(index) else {
+                    ui.label("Aucune scène.");
+                    return;
+                };
+                egui::Grid::new("scene settings")
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
                         ui.label("Nom");
-                        ui.text_edit_singleline(&mut composition.name);
+                        ui.text_edit_singleline(&mut scene.name);
                         ui.end_row();
 
                         ui.label("Résolution");
-                        let current = composition.resolution();
+                        let current = scene.resolution;
                         ui.horizontal(|ui| {
                             let mut width = current.width;
                             let mut height = current.height;
@@ -176,15 +184,12 @@ impl ControlPanel {
                                         }
                                     }
                                 });
-                            let wanted = Resolution { width, height };
-                            if wanted != current {
-                                let _ = composition.set_resolution(wanted);
-                            }
+                            scene.resolution = Resolution { width, height };
                         });
                         ui.end_row();
 
                         ui.label("Images par seconde");
-                        let current = composition.frame_rate();
+                        let current = scene.frame_rate;
                         ui.horizontal(|ui| {
                             for fps in FRAME_RATES {
                                 let rate = FrameRate {
@@ -195,13 +200,16 @@ impl ControlPanel {
                                     .selectable_label(current == rate, fps.to_string())
                                     .clicked()
                                 {
-                                    let _ = composition.set_frame_rate(rate);
+                                    scene.frame_rate = rate;
                                 }
                             }
                         });
                         ui.end_row();
                     });
             });
+        if self.document.scenes() != before {
+            self.document.commit_scenes(&before, false);
+        }
         self.dialogs.composition = open;
     }
 

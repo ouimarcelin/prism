@@ -12,7 +12,13 @@ use crate::{Clip, Composition, Slot, Stage};
 /// Version of the project file format written by this build.
 ///
 /// Increase it on every incompatible change, and keep reading older versions.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
+
+/// Oldest version of a *project* this build opens. Version 1 projects were
+/// made of a grid of clips and have no vector scenes: they are refused with
+/// a clear message rather than opened half-way. Stage files did not change
+/// and keep reading every version.
+pub const OLDEST_PROJECT_VERSION: u32 = 2;
 
 /// File extension of project files.
 pub const FILE_EXTENSION: &str = "prism";
@@ -41,6 +47,15 @@ pub enum ProjectError {
     /// The file has no `format_version` field.
     #[error("project file has no format version")]
     MissingVersion,
+    /// The file is a project from before the vector mode.
+    #[error(
+        "ce projet date d'avant le mode vectoriel (format {found}) : Prism ne sait plus l'ouvrir. \
+         Recréez-le dans l'éditeur vectoriel ; vos fichiers vidéo, eux, ne sont pas touchés"
+    )]
+    BeforeVectors {
+        /// Version found in the file.
+        found: u64,
+    },
     /// The file was written by a newer version of Prism.
     #[error("project format version {found} is newer than supported version {supported}")]
     UnsupportedVersion {
@@ -142,6 +157,9 @@ impl Project {
                 found: version,
                 supported: FORMAT_VERSION,
             });
+        }
+        if version < u64::from(OLDEST_PROJECT_VERSION) {
+            return Err(ProjectError::BeforeVectors { found: version });
         }
         let DocumentIn {
             mut composition,

@@ -13,33 +13,16 @@ impl ControlPanel {
     /// Makes sure there is a scene to edit.
     pub(crate) fn ensure_scene(&mut self) {
         if self.document.scenes().is_empty() {
-            self.document.set_scenes(vec![Scene::new("Scène 1")]);
+            self.document.set_first_scenes(vec![Scene::new("Scène 1")]);
         }
         let last = self.document.scenes().len().saturating_sub(1);
         self.scene_index = self.scene_index.min(last);
     }
 
-    /// Whether the window shows the vector editor in place of the grid.
-    pub fn vector_mode(&self) -> bool {
-        self.vector_mode
-    }
-
-    /// Shows the vector editor (`true`) or the clip grid.
-    #[must_use]
-    pub fn with_vector_mode(mut self, on: bool) -> Self {
-        self.vector_mode = on;
-        self
-    }
-
-    /// Switches between the vector editor and the clip grid.
-    pub fn set_vector_mode(&mut self, on: bool) {
-        self.vector_mode = on;
-    }
-
     /// Tells the engine which scene to draw when that changed: the one being
-    /// edited in vector mode, none in grid mode.
+    /// edited.
     pub(crate) fn follow_scene_shown(&mut self) {
-        let wanted = self.vector_mode.then_some(self.scene_index);
+        let wanted = Some(self.scene_index);
         if self.shown_asked != Some(wanted) {
             self.shown_asked = Some(wanted);
             self.actions
@@ -80,7 +63,12 @@ impl ControlPanel {
                             ui.add_space(8.0);
                             ui.separator();
                             ui.label(egui::RichText::new("Effets de la scène").strong());
-                            super::effects::effects_panel(ui, "scene-effects", &mut scene.effects);
+                            super::effects::effects_panel(
+                                ui,
+                                "scene-effects",
+                                &mut scene.effects,
+                                &mut self.plugins,
+                            );
                         });
                 }
             });
@@ -155,9 +143,9 @@ impl ControlPanel {
     }
 
     /// A controller or a cue asks for the scene at `index`: it is shown
-    /// when the window is in vector mode and the scene exists.
+    /// when it exists.
     pub(crate) fn recall_scene_by_control(&mut self, index: usize) {
-        if self.vector_mode && index < self.document.scenes().len() {
+        if index < self.document.scenes().len() {
             self.recall_scene(index);
         }
     }

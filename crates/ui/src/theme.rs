@@ -28,9 +28,7 @@ pub(crate) struct Palette {
     /// Behind the clip grid and the stage.
     pub(crate) canvas: Color32,
     /// Clip cards on the canvas.
-    pub(crate) card: Color32,
     /// Clip cards under the pointer.
-    pub(crate) card_hover: Color32,
     /// Menus, tooltips and windows.
     pub(crate) menu: Color32,
     /// Separators and outlines.
@@ -51,7 +49,6 @@ pub(crate) struct Palette {
     pub(crate) brand_text: Color32,
 
     /// Playing, sent, connected.
-    pub(crate) success: Color32,
     /// Success, as text.
     pub(crate) success_text: Color32,
     /// Attention.
@@ -74,8 +71,6 @@ pub(crate) const DARK: Palette = Palette {
     bg_tertiary: rgb(0x444444),
     bg_strong: rgb(0x555555),
     canvas: rgb(0x1e1e1e),
-    card: rgb(0x383838),
-    card_hover: rgb(0x444444),
     menu: rgb(0x1e1e1e),
     border: rgb(0x444444),
     border_subtle: rgb(0x383838),
@@ -84,7 +79,6 @@ pub(crate) const DARK: Palette = Palette {
     text_tertiary: rgb(0x808080),
     brand: rgb(0x0c8ce9),
     brand_text: rgb(0x7cc4f8),
-    success: rgb(0x198f51),
     success_text: rgb(0x79d297),
     warning: rgb(0xf3c11b),
     danger_text: rgb(0xfca397),
@@ -98,8 +92,6 @@ pub(crate) const LIGHT: Palette = Palette {
     bg_tertiary: rgb(0xe6e6e6),
     bg_strong: rgb(0xd9d9d9),
     canvas: rgb(0xf5f5f5),
-    card: rgb(0xffffff),
-    card_hover: rgb(0xe6e6e6),
     menu: rgb(0xffffff),
     border: rgb(0xe6e6e6),
     border_subtle: rgb(0xe6e6e6),
@@ -108,7 +100,6 @@ pub(crate) const LIGHT: Palette = Palette {
     text_tertiary: rgb(0xb3b3b3),
     brand: rgb(0x0d99ff),
     brand_text: rgb(0x007be5),
-    success: rgb(0x14ae5c),
     success_text: rgb(0x009951),
     warning: rgb(0xffcd29),
     danger_text: rgb(0xdc3412),

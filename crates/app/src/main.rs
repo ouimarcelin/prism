@@ -118,9 +118,7 @@ fn main() -> ExitCode {
         midi_disabled_seen: Vec::new(),
         midi_feedback_seen: true,
         output_screen: options.output_screen,
-        panel: ControlPanel::new(document, missing)
-            .with_vector_mode(true)
-            .with_preferences(preferences, preferences_path),
+        panel: ControlPanel::new(document, missing).with_preferences(preferences, preferences_path),
         running: None,
         splash: None,
         error: None,
@@ -1005,26 +1003,11 @@ impl App {
         let midi = self.midi.status.clone();
         let panel = &mut self.panel;
         let mut actions = Vec::new();
-        // The previews of the generators and effects, then the selected
-        // cell drawn apart, when the engine has them.
-        let previews = running.engine.generator_previews();
-        let slot_preview = running.engine.slot_preview();
-        let previews_index = previews.as_ref().map(|_| 1);
-        let slot_index = slot_preview
-            .as_ref()
-            .map(|_| 1 + usize::from(previews.is_some()));
-        let images: Vec<_> = std::iter::once(program)
-            .chain(previews)
-            .chain(slot_preview)
-            .collect();
+        let images = [program];
         running.control.draw(&running.gpu, &images, |ui, textures| {
             let frame = FrameInfo {
                 status: &status,
                 preview: textures.first().copied(),
-                generator_previews: previews_index
-                    .and_then(|index| textures.get(index))
-                    .map(|(texture, _)| *texture),
-                slot_preview: slot_index.and_then(|index| textures.get(index)).copied(),
                 screens: &screens,
                 output_screens: &output_screens,
                 audio: audio.clone(),
@@ -1043,10 +1026,9 @@ impl App {
         {
             stage.window.request_redraw();
         }
-        // Playheads and the preview move: keep drawing, at the screen rate
-        // while the user acts or something animates, at 30 per second when
-        // idle.
-        if self.last_input.elapsed() < ACTIVE_FOR || self.panel.is_animating() {
+        // The preview moves: keep drawing, at the screen rate while the user
+        // acts, at 30 per second when idle.
+        if self.last_input.elapsed() < ACTIVE_FOR {
             event_loop.set_control_flow(ControlFlow::Wait);
             if let Some(running) = &self.running {
                 running.control.window.request_redraw();
@@ -1106,7 +1088,6 @@ impl App {
         let shortcut = match key {
             Key::Character(text) if command => (text.as_str() == "q").then_some(Shortcut::Quit),
             Key::Character(text) => Shortcut::from_text(text),
-            Key::Named(NamedKey::Space) if !command => Some(Shortcut::StopAll),
             Key::Named(NamedKey::Escape) => Some(Shortcut::CloseOutput),
             _ => None,
         };

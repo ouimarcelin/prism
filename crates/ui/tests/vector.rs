@@ -18,8 +18,6 @@ fn frame(ctx: &egui::Context, panel: &mut ControlPanel, events: Vec<Event>) -> V
     let info = FrameInfo {
         status: &status,
         preview: None,
-        generator_previews: None,
-        slot_preview: None,
         screens: &[],
         output_screens: &[],
         audio: Default::default(),
@@ -62,7 +60,7 @@ fn button(x: f32, y: f32, pressed: bool) -> Event {
 /// A panel in vector mode, past its first frames.
 fn start() -> (egui::Context, ControlPanel) {
     let ctx = context();
-    let mut panel = ControlPanel::new(Document::default(), Vec::new()).with_vector_mode(true);
+    let mut panel = ControlPanel::new(Document::default(), Vec::new());
     for _ in 0..3 {
         frame(&ctx, &mut panel, Vec::new());
     }
@@ -85,7 +83,7 @@ fn drag(ctx: &egui::Context, panel: &mut ControlPanel, from: (f32, f32), to: (f3
 #[test]
 fn vector_mode_creates_a_scene_and_asks_the_engine_to_show_it() {
     let ctx = context();
-    let mut panel = ControlPanel::new(Document::default(), Vec::new()).with_vector_mode(true);
+    let mut panel = ControlPanel::new(Document::default(), Vec::new());
     assert!(panel.document().scenes().is_empty());
     let actions = frame(&ctx, &mut panel, Vec::new());
     assert_eq!(panel.document().scenes().len(), 1);
@@ -164,27 +162,6 @@ fn tool_keys_do_not_trigger_the_old_grid_shortcuts() {
             "{key:?}"
         );
     }
-}
-
-#[test]
-fn the_grid_can_be_shown_again_and_the_engine_follows() {
-    let (ctx, mut panel) = start();
-    panel.set_vector_mode(false);
-    let actions = frame(&ctx, &mut panel, Vec::new());
-    assert!(!panel.vector_mode());
-    assert!(
-        actions
-            .iter()
-            .any(|a| matches!(a, Action::Engine(Command::ShowScene(None)))),
-        "the engine goes back to the composition"
-    );
-    panel.set_vector_mode(true);
-    let actions = frame(&ctx, &mut panel, Vec::new());
-    assert!(
-        actions
-            .iter()
-            .any(|a| matches!(a, Action::Engine(Command::ShowScene(Some(0)))))
-    );
 }
 
 fn click_at(ctx: &egui::Context, panel: &mut ControlPanel, x: f32, y: f32) {
@@ -331,7 +308,7 @@ fn start_with_two() -> (egui::Context, ControlPanel) {
         prism_core::vector::Scene::new("Un"),
         prism_core::vector::Scene::new("Deux"),
     ]);
-    let mut panel = ControlPanel::new(document, Vec::new()).with_vector_mode(true);
+    let mut panel = ControlPanel::new(document, Vec::new());
     for _ in 0..3 {
         frame(&ctx, &mut panel, Vec::new());
     }
@@ -358,7 +335,7 @@ fn a_digit_with_command_zooms_and_does_not_recall_a_scene() {
 }
 
 #[test]
-fn a_midi_note_mapped_to_a_scene_recalls_it_in_vector_mode_only() {
+fn a_midi_note_mapped_to_a_scene_recalls_it() {
     use prism_control::ControlMessage;
     use prism_core::{ControlSource, ControlTarget};
     let source = ControlSource::MidiNote {
@@ -370,7 +347,7 @@ fn a_midi_note_mapped_to_a_scene_recalls_it_in_vector_mode_only() {
         value: 1.0,
         pressed: true,
     };
-    let make = |vector: bool| {
+    let make = || {
         let mut document = Document::default();
         document.set_scenes(vec![
             prism_core::vector::Scene::new("Un"),
@@ -381,24 +358,16 @@ fn a_midi_note_mapped_to_a_scene_recalls_it_in_vector_mode_only() {
             source.clone(),
             ControlTarget::Scene { index: 1 },
         );
-        ControlPanel::new(document, Vec::new()).with_vector_mode(vector)
+        ControlPanel::new(document, Vec::new())
     };
     let ctx = context();
-    let mut panel = make(true);
+    let mut panel = make();
     for _ in 0..3 {
         frame(&ctx, &mut panel, Vec::new());
     }
     let mut actions = panel.control([message.clone()]);
     actions.extend(frame(&ctx, &mut panel, Vec::new()));
     assert!(shown(&actions).contains(&Some(1)), "{actions:?}");
-    // In grid mode the scenes are not on show: the note does nothing.
-    let mut panel = make(false);
-    for _ in 0..3 {
-        frame(&ctx, &mut panel, Vec::new());
-    }
-    let mut actions = panel.control([message]);
-    actions.extend(frame(&ctx, &mut panel, Vec::new()));
-    assert!(shown(&actions).iter().all(|s| s.is_none()), "{actions:?}");
 }
 
 #[test]
@@ -419,7 +388,7 @@ fn a_cue_recalls_its_scene_when_the_timecode_passes_it() {
         }],
     };
     let ctx = context();
-    let mut panel = ControlPanel::new(document, Vec::new()).with_vector_mode(true);
+    let mut panel = ControlPanel::new(document, Vec::new());
     for _ in 0..3 {
         frame(&ctx, &mut panel, Vec::new());
     }

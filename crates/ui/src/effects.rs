@@ -1,5 +1,5 @@
-//! Editing a chain of effects: one block per effect, its settings, and a
-//! menu to add one.
+//! Settings of an effect or a generator: a control per setting, its
+//! animation, and what can drive it.
 
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
@@ -7,59 +7,11 @@ use std::path::{Path, PathBuf};
 use egui::RichText;
 use prism_core::{
     Animation, Band, ControlTarget, DASHBOARD_SIZE, Effect, EffectOwner, MIN_PERIOD, Period, Shape,
-    Slot,
 };
-use prism_fx::{
-    CATALOG, COMMON_PARAMS, EffectInfo, ISF_KIND, ParamInfo, find, find_generator, shader_of,
-};
+use prism_fx::{COMMON_PARAMS, EffectInfo, ISF_KIND, ParamInfo, find, find_generator, shader_of};
 
 use crate::learn::Learn;
-use crate::presets::PresetStore;
 use crate::slider::Slider;
-use crate::theme::Emphasis;
-
-/// What effect editors share with the rest of the window: presets, and the
-/// learn mode.
-pub(crate) struct Tools<'a> {
-    pub(crate) presets: &'a mut PresetStore,
-    pub(crate) plugins: &'a mut crate::plugins::PluginShelf,
-    pub(crate) learn: &'a mut Learn,
-}
-
-/// A change asked for in the chain editor.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum ChainEdit {
-    /// Adds an effect of this kind at the end.
-    Add(&'static str),
-    /// Adds an effect read from this ISF file at the end.
-    AddFile(PathBuf),
-    /// Moves the effect at index `from` so that it lands before the effect
-    /// now at index `to` (`to` may be the length: at the end).
-    Move { from: usize, to: usize },
-    /// Removes the effect at this index.
-    Remove(usize),
-}
-
-/// Applies `edit` to `effects`. Edits out of range do nothing.
-pub(crate) fn apply_edit(effects: &mut Vec<Effect>, edit: &ChainEdit) {
-    match *edit {
-        ChainEdit::Add(kind) => {
-            if let Some(info) = find(kind) {
-                effects.push(info.create());
-            }
-        }
-        ChainEdit::AddFile(ref path) => effects.push(isf_effect(path)),
-        ChainEdit::Move { from, to } if from < effects.len() && to <= effects.len() => {
-            let effect = effects.remove(from);
-            let to = if to > from { to - 1 } else { to };
-            effects.insert(to, effect);
-        }
-        ChainEdit::Remove(index) if index < effects.len() => {
-            effects.remove(index);
-        }
-        _ => {}
-    }
-}
 
 /// An effect read from the ISF file at `path`.
 pub(crate) fn isf_effect(path: &Path) -> Effect {
@@ -96,215 +48,6 @@ pub(crate) fn describe(effect: &Effect) -> Result<&'static EffectInfo, String> {
         })
 }
 
-/// Hover text of an effect read from a file: its path and description.
-fn file_hover(effect: &Effect) -> Option<String> {
-    let path = effect.file.as_ref()?;
-    let description = shader_of(effect).ok().and_then(|shader| shader.description);
-    Some(match description {
-        Some(description) => format!("{description}\n{}", path.display()),
-        None => path.display().to_string(),
-    })
-}
-
-/// A collapsible section editing `effects`, titled `title`. `id` tells the
-/// chains of different layers and clips apart, `owner` names it for
-/// mappings. With `dashboard`, settings can follow a slider of the clip's
-/// dashboard.
-pub(crate) fn effect_section(
-    ui: &mut egui::Ui,
-    title: &str,
-    owner: EffectOwner,
-    effects: &mut Vec<Effect>,
-    dashboard: bool,
-    tools: Tools<'_>,
-) {
-    let id = owner;
-    let active = effects.iter().filter(|effect| !effect.bypass).count();
-    let header = if effects.is_empty() {
-        title.to_owned()
-    } else {
-        format!("{title} ({active}/{})", effects.len())
-    };
-    egui::CollapsingHeader::new(RichText::new(header).semibold())
-        .id_salt(("effects", &id))
-        .default_open(!effects.is_empty())
-        .show(ui, |ui| effect_chain(ui, owner, effects, dashboard, tools));
-}
-
-/// Every effect of the chain, then the menu to add one.
-fn effect_chain(
-    ui: &mut egui::Ui,
-    owner: EffectOwner,
-    effects: &mut Vec<Effect>,
-    dashboard: bool,
-    tools: Tools<'_>,
-) {
-    let id = owner;
-    let mut edits = Vec::new();
-    for (index, effect) in effects.iter_mut().enumerate() {
-        ui.push_id(index, |ui| {
-            let info = describe(effect);
-            let block = ui.scope(|ui| {
-                ui.horizontal(|ui| {
-                    effect_grip(ui, EffectDrag { owner, index });
-                    let (icon, hover) = if effect.collapsed {
-                        ("⏵", "Déplier l'effet")
-                    } else {
-                        ("⏷", "Replier l'effet")
-                    };
-                    if ui
-                        .add(egui::Button::new(icon).small().frame(false))
-                        .on_hover_text(hover)
-                        .clicked()
-                    {
-                        effect.collapsed = !effect.collapsed;
-                    }
-                    let name = match (&info, &effect.file) {
-                        (Ok(info), _) => info.label.to_owned(),
-                        (Err(_), Some(path)) => path.file_stem().map_or_else(
-                            || "Shader".into(),
-                            |stem| stem.to_string_lossy().into_owned(),
-                        ),
-                        (Err(_), None) => "Effet inconnu".to_owned(),
-                    };
-                    let mut on = !effect.bypass;
-                    let hover =
-                        file_hover(effect).map_or_else(String::new, |text| format!("{text}\n"));
-                    let checkbox = ui
-                        .checkbox(&mut on, RichText::new(name).semibold())
-                        .on_hover_text(format!("{hover}Décocher pour passer l'effet (bypass)"));
-                    effect.bypass = !on;
-                    tools.learn.cover(
-                        ui,
-                        checkbox.rect,
-                        ControlTarget::EffectBypass { owner, index },
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button("×")
-                            .on_hover_text("Retirer l'effet")
-                            .clicked()
-                        {
-                            edits.push(ChainEdit::Remove(index));
-                        }
-                    });
-                });
-                if !effect.collapsed {
-                    match &info {
-                        Ok(info) => {
-                            settings(ui, info, effect, dashboard, tools.learn, (owner, index));
-                        }
-                        Err(message) => {
-                            ui.label(RichText::new(message).weak());
-                        }
-                    }
-                }
-            });
-            if let Some(to) = effect_drop(ui, block.response.rect, owner, index) {
-                edits.push(ChainEdit::Move {
-                    from: to.0,
-                    to: to.1,
-                });
-            }
-            ui.add_space(4.0);
-        });
-    }
-
-    let mut add_menu = |ui: &mut egui::Ui| {
-        egui::ComboBox::from_id_salt(("add effect", &id))
-            .selected_text("Ajouter un effet…")
-            .show_ui(ui, |ui| {
-                for info in CATALOG {
-                    if ui.selectable_label(false, info.label).clicked() {
-                        edits.push(ChainEdit::Add(info.kind));
-                    }
-                }
-                ui.separator();
-                if let Some(path) = tools.plugins.menu_items(ui, true) {
-                    edits.push(ChainEdit::AddFile(path));
-                }
-                ui.separator();
-                if ui
-                    .selectable_label(false, "Shader ISF…")
-                    .on_hover_text("Un effet lu depuis un fichier ISF (.fs)")
-                    .clicked()
-                    && let Some(path) = pick_isf_file()
-                {
-                    edits.push(ChainEdit::AddFile(path));
-                }
-            })
-    };
-    ui.horizontal(|ui| {
-        add_menu(ui);
-        tools
-            .presets
-            .effects_menu(ui, egui::Id::new(("presets", &id)), effects);
-    });
-    for edit in &edits {
-        apply_edit(effects, edit);
-    }
-}
-
-/// An effect being dragged in a chain editor.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct EffectDrag {
-    owner: EffectOwner,
-    index: usize,
-}
-
-/// Handle that drags an effect: two columns of dots.
-fn effect_grip(ui: &mut egui::Ui, drag: EffectDrag) {
-    let id = egui::Id::new(("effect grip", drag.owner, drag.index));
-    ui.dnd_drag_source(id, drag, |ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(10.0, 16.0), egui::Sense::hover());
-        let color = crate::theme::palette(ui).text_tertiary;
-        for column in 0..2 {
-            for row in 0..3 {
-                let center = rect.left_top()
-                    + egui::Vec2::new(3.0 + 4.0 * column as f32, 4.0 + 4.0 * row as f32);
-                ui.painter().circle_filled(center, 1.1, color);
-            }
-        }
-    })
-    .response
-    .on_hover_text("Glisser pour changer l'ordre des effets");
-}
-
-/// Shows where an effect of the same chain held over the block of effect
-/// `index` would go, and returns `(from, to)` when it is released there.
-fn effect_drop(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    owner: EffectOwner,
-    index: usize,
-) -> Option<(usize, usize)> {
-    let response = ui.interact(
-        rect,
-        egui::Id::new(("effect drop", owner, index)),
-        egui::Sense::hover(),
-    );
-    let drag = *response.dnd_hover_payload::<EffectDrag>()?;
-    if drag.owner != owner || drag.index == index {
-        return None;
-    }
-    let pointer = ui.ctx().pointer_interact_pos()?;
-    let below = pointer.y > rect.center().y;
-    let gap = ui.spacing().item_spacing.y / 2.0;
-    let y = if below {
-        rect.bottom() + gap
-    } else {
-        rect.top() - gap
-    };
-    ui.painter().hline(
-        rect.x_range(),
-        y,
-        egui::Stroke::new(2.0, crate::theme::palette(ui).brand),
-    );
-    response
-        .dnd_release_payload::<EffectDrag>()
-        .map(|_| (drag.index, index + usize::from(below)))
-}
-
 /// Turns `generator` into a new generator of kind `info`. Between two
 /// generators of the procedural bank, the shared settings (space, time and
 /// colour) are kept, with their animations and links; the others go back to
@@ -333,51 +76,8 @@ pub(crate) fn switch_generator(generator: &mut Effect, info: &EffectInfo) {
     *generator = next;
 }
 
-/// One line per setting of an effect.
-/// Settings of the generator of a generated clip, animations included.
-/// Returns whether the button to change generator was clicked.
-pub(crate) fn generator_settings(
-    ui: &mut egui::Ui,
-    generator: &mut Effect,
-    learn: &mut Learn,
-    slot: Slot,
-) -> bool {
-    let mut browse = false;
-    match describe(generator) {
-        Ok(info) => {
-            ui.horizontal(|ui| {
-                ui.label("Générateur");
-                let hover =
-                    file_hover(generator).map_or_else(String::new, |text| format!("{text}\n"));
-                browse = ui
-                    .button(RichText::new(format!("{}…", info.label)).semibold())
-                    .on_hover_text(format!(
-                        "{hover}Changer de générateur : familles et aperçus"
-                    ))
-                    .clicked();
-            });
-            if info.text.is_some() {
-                ui.add(
-                    egui::TextEdit::multiline(&mut generator.text)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Texte à afficher"),
-                );
-            }
-            let owner = (EffectOwner::Generator { slot }, 0);
-            ui.push_id("generator", |ui| {
-                settings(ui, info, generator, true, learn, owner)
-            });
-        }
-        Err(message) => {
-            ui.label(RichText::new(message).weak());
-        }
-    }
-    browse
-}
-
 /// `place` is the chain and index of the effect, for mappings.
-fn settings(
+pub(crate) fn settings(
     ui: &mut egui::Ui,
     info: &EffectInfo,
     effect: &mut Effect,
@@ -462,7 +162,7 @@ fn link_menu(ui: &mut egui::Ui, param: &ParamInfo, effect: &mut Effect, dashboar
         Link::Band(band) => band_short_label(band).to_owned(),
     };
     let hover = if dashboard {
-        "Suivre une macro du clip ou une bande du son (menu Audio), sur toute la plage du réglage"
+        "Suivre une macro de la scène ou une bande du son (menu Audio), sur toute la plage du réglage"
     } else {
         "Suivre une bande du son (menu Audio), sur toute la plage du réglage"
     };
@@ -515,22 +215,6 @@ enum Link {
     None,
     Slider(usize),
     Band(Band),
-}
-
-/// A menu to make a value follow a band of the sound, or not.
-pub(crate) fn band_menu(ui: &mut egui::Ui, id: &str, band: &mut Option<Band>) {
-    egui::ComboBox::from_id_salt(id)
-        .width(48.0)
-        .selected_text(band.map_or("—", band_short_label))
-        .show_ui(ui, |ui| {
-            ui.selectable_value(band, None, "Aucun lien");
-            ui.separator();
-            for choice in Band::ALL {
-                ui.selectable_value(band, Some(choice), format!("Son : {}", band_label(choice)));
-            }
-        })
-        .response
-        .on_hover_text("Suivre une bande du son (menu Audio), de 0 à 1");
 }
 
 /// Name of a band of the sound.
@@ -709,45 +393,6 @@ fn setting(ui: &mut egui::Ui, param: &ParamInfo, effect: &mut Effect) -> egui::R
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn kinds(effects: &[Effect]) -> Vec<&str> {
-        effects.iter().map(|effect| effect.kind.as_str()).collect()
-    }
-
-    #[test]
-    fn edits_add_drag_and_remove() {
-        let mut effects = Vec::new();
-        for kind in ["blur", "invert", "mirror"] {
-            apply_edit(&mut effects, &ChainEdit::Add(kind));
-        }
-        apply_edit(&mut effects, &ChainEdit::Add("unknown"));
-        assert_eq!(kinds(&effects), ["blur", "invert", "mirror"]);
-
-        // Dragged: before an effect further down, or to the end.
-        apply_edit(&mut effects, &ChainEdit::Move { from: 0, to: 2 });
-        assert_eq!(kinds(&effects), ["invert", "blur", "mirror"]);
-        apply_edit(&mut effects, &ChainEdit::Move { from: 2, to: 0 });
-        assert_eq!(kinds(&effects), ["mirror", "invert", "blur"]);
-        apply_edit(&mut effects, &ChainEdit::Move { from: 0, to: 3 });
-        assert_eq!(kinds(&effects), ["invert", "blur", "mirror"]);
-        // Out of range: nothing moves.
-        apply_edit(&mut effects, &ChainEdit::Move { from: 1, to: 9 });
-        assert_eq!(kinds(&effects), ["invert", "blur", "mirror"]);
-
-        apply_edit(&mut effects, &ChainEdit::Remove(1));
-        apply_edit(&mut effects, &ChainEdit::Remove(7));
-        assert_eq!(kinds(&effects), ["invert", "mirror"]);
-
-        apply_edit(&mut effects, &ChainEdit::AddFile("/shaders/glow.fs".into()));
-        assert_eq!(kinds(&effects), ["invert", "mirror", ISF_KIND]);
-        assert_eq!(
-            effects[2].file.as_deref(),
-            Some(Path::new("/shaders/glow.fs"))
-        );
-        // A missing file: said so, with its path.
-        let message = describe(&effects[2]).unwrap_err();
-        assert!(message.starts_with("/shaders/glow.fs : "), "{message}");
-    }
 
     #[test]
     fn switching_generator_keeps_the_shared_settings() {

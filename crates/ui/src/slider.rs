@@ -80,12 +80,6 @@ impl<'a> Slider<'a> {
         }
     }
 
-    /// Whether the value box is shown after the track.
-    pub(crate) fn show_value(mut self, show: bool) -> Self {
-        self.show_value = show;
-        self
-    }
-
     /// Text after the number in the value box.
     pub(crate) fn suffix(mut self, suffix: impl ToString) -> Self {
         self.suffix = suffix.to_string();
@@ -95,19 +89,6 @@ impl<'a> Slider<'a> {
     /// Most decimals shown in the value box.
     pub(crate) fn max_decimals(mut self, decimals: usize) -> Self {
         self.max_decimals = Some(decimals);
-        self
-    }
-
-    /// Spreads the values along the track by their logarithm: as much room
-    /// from 0.1 to 1 as from 1 to 10.
-    pub(crate) fn logarithmic(mut self, logarithmic: bool) -> Self {
-        self.logarithmic = logarithmic;
-        self
-    }
-
-    /// Label after the value box.
-    pub(crate) fn text(mut self, text: impl Into<WidgetText>) -> Self {
-        self.text = Some(text.into());
         self
     }
 
@@ -339,17 +320,6 @@ mod tests {
         assert_eq!(slider.snaps, vec![0.0]);
         let mut opacity = 1.0_f32;
         assert_eq!(Slider::new(&mut opacity, 0.0..=1.0).origin, None);
-    }
-
-    #[test]
-    fn logarithmic_track_round_trips() {
-        let mut speed = 1.0_f32;
-        let slider = Slider::new(&mut speed, 0.0..=10.0).logarithmic(true);
-        assert_eq!(slider.value_at(0.0), 0.0);
-        assert!((slider.value_at(1.0) - 10.0).abs() < 1e-9);
-        let middle = slider.fraction(1.0);
-        assert!((slider.value_at(middle) - 1.0).abs() < 1e-9);
-        assert!(middle > 0.5, "1 × is past the middle of 0 to 10 ×");
     }
 
     #[test]
