@@ -4,10 +4,13 @@
 //! without a window; `canvas` turns pointer and keys into those calls.
 
 pub(crate) mod editor;
+mod effects;
 pub(crate) mod hit;
 mod layers;
+mod macros;
 mod paint;
 mod panel;
+mod states;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tool;

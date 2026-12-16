@@ -191,7 +191,8 @@ impl Appearance {
         self.active
     }
 
-    pub(crate) fn states_mut(&mut self) -> &mut [State] {
+    /// Every state, for editing names and paints.
+    pub fn states_mut(&mut self) -> &mut [State] {
         &mut self.states
     }
 

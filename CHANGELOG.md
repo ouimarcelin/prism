@@ -7,6 +7,7 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 
 ### Ajouté
 
+- Éditeur vectoriel, états, effets de scène et macros (ADR 0058) : plusieurs états par élément avec fondu, effets sur toute la scène, huit macros par scène qui pilotent les réglages des générateurs et des effets (potards sous le plan de travail), liens aux bandes du son.
 - Éditeur vectoriel, fonds animés (ADR 0057) : fond et contour d'un tracé ou d'un groupe peuvent être un générateur, une caméra ou un fichier ; un flux par source, partagé entre les tracés ; panneau Apparence avec couleur, dégradé, générateur et réglages.
 - Éditeur vectoriel, groupes et calques (ADR 0056) : `Cmd+G` / `Maj+Cmd+G`, ordre `Cmd+]` `Cmd+[`, verrou `Cmd+2`, masque `Cmd+3`, copier-coller, isolation d'un groupe par double-clic et `Échap`, panneau Calques (arbre, œil, cadenas, renommer, glisser-déposer, opacité, mode de fusion).
 - Éditeur vectoriel, plume (ADR 0055) : `P` (clic, glisser, `Alt`, `Maj`, fermeture, reprise d'un tracé ouvert, aperçu du segment), `+`, `-` et `Maj+C`, `Alt+clic` pour convertir un point, `Cmd` pour la sélection directe.

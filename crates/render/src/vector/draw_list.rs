@@ -261,8 +261,25 @@ struct Inherited {
     area: ([f32; 2], [f32; 2]),
 }
 
+/// An item changing state: the state it leaves and how far the change has
+/// gone, from `0.0` (still the old one) to `1.0` (done).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StateFade {
+    /// The item.
+    pub item: ItemId,
+    /// Index of the state being left.
+    pub from: usize,
+    /// Progress of the change.
+    pub progress: f32,
+}
+
+struct Walk<'a> {
+    scene: &'a Scene,
+    fades: &'a [StateFade],
+}
+
 fn walk(
-    scene: &Scene,
+    ctx: &Walk<'_>,
     items: &[Item],
     parent: &Affine,
     opacity: f32,
@@ -279,50 +296,74 @@ fn walk(
         if opacity <= 0.0 {
             continue;
         }
-        let state = item.appearance.active_state();
-        match &item.kind {
-            ItemKind::Group { children, .. } => {
-                // A group that paints replaces the paint of its members,
-                // spread over the group as a whole.
-                let own = (state.fill.is_some() || state.stroke.is_some()).then(|| Inherited {
-                    fill: state
-                        .fill
-                        .clone()
-                        .or(inherited.and_then(|i| i.fill.clone())),
-                    stroke: state
-                        .stroke
-                        .clone()
-                        .or(inherited.and_then(|i| i.stroke.clone())),
-                    area: scene
-                        .bounds_of(item.id)
-                        .map(|b| ([b.min.x, b.min.y], [b.max.x, b.max.y]))
-                        .unwrap_or_default(),
-                });
-                let passed = own.as_ref().or(inherited);
-                walk(scene, children, &transform, opacity, passed, cache, out);
+        let states = item.appearance.states();
+        let active = item.appearance.active();
+        // While an item changes state, the old one is drawn in full and
+        // the new one over it, as faded in as the change has gone.
+        let fade = ctx
+            .fades
+            .iter()
+            .find(|f| f.item == item.id && f.from != active && f.from < states.len())
+            .filter(|f| f.progress < 1.0);
+        let mut passes = Vec::with_capacity(2);
+        if let Some(fade) = fade {
+            passes.push((fade.from, 1.0));
+            passes.push((active, fade.progress.clamp(0.0, 1.0)));
+        } else {
+            passes.push((active, 1.0));
+        }
+        for (index, weight) in passes {
+            let opacity = opacity * weight;
+            if opacity <= 0.0 {
+                continue;
             }
-            ItemKind::Shape { anchors, closed } => {
-                let own_area = prism_core::vector::bounds(anchors, *closed)
-                    .map(|b| ([b.min.x, b.min.y], [b.max.x, b.max.y]))
-                    .unwrap_or_default();
-                let Some((fill, stroke)) = cache.meshes(item) else {
-                    continue;
-                };
-                let (fill_paint, fill_area) = match inherited.and_then(|i| i.fill.as_ref()) {
-                    Some(paint) => (Some(paint), inherited.map_or(own_area, |i| i.area)),
-                    None => (state.fill.as_ref(), own_area),
-                };
-                let (stroke_paint, stroke_area) = match inherited.and_then(|i| i.stroke.as_ref()) {
-                    Some(paint) => (Some(paint), inherited.map_or(own_area, |i| i.area)),
-                    None => (state.stroke.as_ref(), own_area),
-                };
-                if let Some(paint) = fill_paint {
-                    let paint = colouring(paint, &mut out.sources);
-                    push(out, fill, &paint, opacity, &transform, fill_area);
+            let state = &states[index];
+            match &item.kind {
+                ItemKind::Group { children, .. } => {
+                    // A group that paints replaces the paint of its
+                    // members, spread over the group as a whole.
+                    let own = (state.fill.is_some() || state.stroke.is_some()).then(|| Inherited {
+                        fill: state
+                            .fill
+                            .clone()
+                            .or(inherited.and_then(|i| i.fill.clone())),
+                        stroke: state
+                            .stroke
+                            .clone()
+                            .or(inherited.and_then(|i| i.stroke.clone())),
+                        area: ctx
+                            .scene
+                            .bounds_of(item.id)
+                            .map(|b| ([b.min.x, b.min.y], [b.max.x, b.max.y]))
+                            .unwrap_or_default(),
+                    });
+                    let passed = own.as_ref().or(inherited);
+                    walk(ctx, children, &transform, opacity, passed, cache, out);
                 }
-                if let Some(paint) = stroke_paint {
-                    let paint = colouring(paint, &mut out.sources);
-                    push(out, stroke, &paint, opacity, &transform, stroke_area);
+                ItemKind::Shape { anchors, closed } => {
+                    let own_area = prism_core::vector::bounds(anchors, *closed)
+                        .map(|b| ([b.min.x, b.min.y], [b.max.x, b.max.y]))
+                        .unwrap_or_default();
+                    let Some((fill, stroke)) = cache.meshes(item) else {
+                        continue;
+                    };
+                    let (fill_paint, fill_area) = match inherited.and_then(|i| i.fill.as_ref()) {
+                        Some(paint) => (Some(paint), inherited.map_or(own_area, |i| i.area)),
+                        None => (state.fill.as_ref(), own_area),
+                    };
+                    let (stroke_paint, stroke_area) =
+                        match inherited.and_then(|i| i.stroke.as_ref()) {
+                            Some(paint) => (Some(paint), inherited.map_or(own_area, |i| i.area)),
+                            None => (state.stroke.as_ref(), own_area),
+                        };
+                    if let Some(paint) = fill_paint {
+                        let paint = colouring(paint, &mut out.sources);
+                        push(out, fill, &paint, opacity, &transform, fill_area);
+                    }
+                    if let Some(paint) = stroke_paint {
+                        let paint = colouring(paint, &mut out.sources);
+                        push(out, stroke, &paint, opacity, &transform, stroke_area);
+                    }
                 }
             }
         }
@@ -332,8 +373,14 @@ fn walk(
 /// Triangles of every visible shape of `scene`, from back to front, each
 /// with the colour of its active state.
 pub fn draw_list(scene: &Scene, cache: &mut MeshCache) -> Draw {
+    draw_list_fading(scene, cache, &[])
+}
+
+/// [`draw_list`], with the items of `fades` changing state.
+pub fn draw_list_fading(scene: &Scene, cache: &mut MeshCache, fades: &[StateFade]) -> Draw {
     let mut out = Draw::default();
-    walk(scene, scene.items(), &IDENTITY, 1.0, None, cache, &mut out);
+    let ctx = Walk { scene, fades };
+    walk(&ctx, scene.items(), &IDENTITY, 1.0, None, cache, &mut out);
     out
 }
 
@@ -526,6 +573,105 @@ mod tests {
         let out = draw(&scene);
         assert!(out.sources.is_empty());
         assert!(out.vertices.iter().all(|v| v.color == [1.0, 0.0, 0.0, 1.0]));
+    }
+
+    fn two_states(scene: &mut Scene, x: f32) -> ItemId {
+        let id = filled(scene, x);
+        let blue = prism_core::vector::State {
+            name: "bleu".into(),
+            fill: Some(Paint::Solid {
+                color: [0.0, 0.0, 1.0, 1.0],
+            }),
+            stroke: None,
+        };
+        let item = scene.find_mut(id).unwrap();
+        item.appearance.add_state(blue);
+        item.appearance.set_active(1).unwrap();
+        id
+    }
+
+    fn colours(out: &Draw) -> Vec<[f32; 4]> {
+        // Colour of each triangle, in drawing order.
+        out.indices
+            .chunks(3)
+            .map(|t| out.vertices[t[0] as usize].color)
+            .collect()
+    }
+
+    #[test]
+    fn a_state_fade_draws_the_old_state_then_the_new_one_over_it() {
+        let mut scene = Scene::new("s");
+        let id = two_states(&mut scene, 0.0);
+        let mut cache = MeshCache::default();
+        let none = colours(&draw_list_fading(&scene, &mut cache, &[]));
+        assert!(
+            none.iter().all(|c| *c == [0.0, 0.0, 1.0, 1.0]),
+            "no fade: the new state only"
+        );
+        let half = [StateFade {
+            item: id,
+            from: 0,
+            progress: 0.25,
+        }];
+        let out = colours(&draw_list_fading(&scene, &mut cache, &half));
+        let split = out.len() / 2;
+        assert_eq!(out.len(), none.len() * 2);
+        assert!(
+            out[..split].iter().all(|c| *c == [1.0, 0.0, 0.0, 1.0]),
+            "old state in full"
+        );
+        assert!(
+            out[split..].iter().all(|c| *c == [0.0, 0.0, 0.25, 0.25]),
+            "new state at 25 %"
+        );
+        let done = [StateFade {
+            item: id,
+            from: 0,
+            progress: 1.0,
+        }];
+        assert_eq!(colours(&draw_list_fading(&scene, &mut cache, &done)), none);
+        let same = [StateFade {
+            item: id,
+            from: 1,
+            progress: 0.0,
+        }];
+        assert_eq!(
+            colours(&draw_list_fading(&scene, &mut cache, &same)),
+            none,
+            "from the active state is no fade"
+        );
+    }
+
+    #[test]
+    fn a_group_fade_draws_its_members_twice() {
+        let mut scene = Scene::new("s");
+        let a = filled(&mut scene, 0.0);
+        let group = scene.group(&[a]).unwrap();
+        let blue = prism_core::vector::State {
+            name: "bleu".into(),
+            fill: Some(Paint::Solid {
+                color: [0.0, 0.0, 1.0, 1.0],
+            }),
+            stroke: None,
+        };
+        let item = scene.find_mut(group).unwrap();
+        item.appearance.add_state(blue);
+        item.appearance.set_active(1).unwrap();
+        let mut cache = MeshCache::default();
+        // The group paints with its active state; its member's own paint
+        // was red.
+        let still = colours(&draw_list_fading(&scene, &mut cache, &[]));
+        assert!(still.iter().all(|c| *c == [0.0, 0.0, 1.0, 1.0]));
+        // State 0 of the group paints nothing: the member shows its own red.
+        let fade = [StateFade {
+            item: group,
+            from: 0,
+            progress: 0.5,
+        }];
+        let out = colours(&draw_list_fading(&scene, &mut cache, &fade));
+        let split = out.len() / 2;
+        assert!(out[..split].iter().all(|c| *c == [1.0, 0.0, 0.0, 1.0]));
+        assert!(out[split..].iter().all(|c| *c == [0.0, 0.0, 0.5, 0.5]));
     }
 
     #[test]

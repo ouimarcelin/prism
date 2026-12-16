@@ -66,6 +66,7 @@ fn draw_with(
         &mut encoder,
         scene,
         images,
+        &[],
         &view,
         size,
     );

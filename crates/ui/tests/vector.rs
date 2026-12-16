@@ -291,3 +291,24 @@ fn lock_and_hide_keys_take_the_item_out_of_reach_and_alt_brings_it_back() {
     );
     assert!(panel.document().scenes()[0].items()[0].visible);
 }
+
+#[test]
+fn clicking_a_row_of_the_layers_panel_selects_the_item() {
+    let (ctx, mut panel) = start();
+    frame(&ctx, &mut panel, vec![press(Key::M, Modifiers::NONE)]);
+    drag(&ctx, &mut panel, (300.0, 300.0), (400.0, 400.0));
+    frame(&ctx, &mut panel, vec![press(Key::V, Modifiers::NONE)]);
+    // Nothing selected: the click on empty canvas clears the selection.
+    click_at(&ctx, &mut panel, 900.0, 700.0);
+    // The panel is on the right; its first row is the front-most item.
+    let mut found = None;
+    for y in (40..160).step_by(4) {
+        click_at(&ctx, &mut panel, 1280.0, y as f32);
+        frame(&ctx, &mut panel, vec![press(Key::Delete, Modifiers::NONE)]);
+        if panel.document().scenes()[0].items().is_empty() {
+            found = Some(y);
+            break;
+        }
+    }
+    assert!(found.is_some(), "a click on the first row selects the item");
+}

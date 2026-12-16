@@ -55,6 +55,7 @@ fn main() {
         &mut encoder,
         scene,
         &[],
+        &[],
         &view,
         size,
     );

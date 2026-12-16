@@ -68,7 +68,29 @@ impl ControlPanel {
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(4.0);
-                    super::workspace::appearance_panel(ui, &mut self.workspace, scene);
+                    egui::ScrollArea::vertical()
+                        .id_salt("appearance-scroll")
+                        .show(ui, |ui| {
+                            super::workspace::appearance_panel(ui, &mut self.workspace, scene);
+                            let ids: Vec<_> = self.workspace.editor.selection.clone();
+                            if !ids.is_empty() {
+                                ui.add_space(8.0);
+                                super::states::states_strip(ui, scene, &ids);
+                            }
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.label(egui::RichText::new("Effets de la scène").strong());
+                            super::effects::effects_panel(ui, "scene-effects", &mut scene.effects);
+                        });
+                }
+            });
+        let mut knobs = false;
+        egui::Panel::bottom("scene-macros")
+            .frame(theme::bar_frame(&style))
+            .exact_size(72.0)
+            .show(ui, |ui| {
+                if let Some(scene) = self.document.scenes_mut().get_mut(index) {
+                    knobs = super::macros::macros_bar(ui, scene);
                 }
             });
         let mut canvas = egui::Rect::NOTHING;
@@ -84,7 +106,7 @@ impl ControlPanel {
             Self::vector_keys(ui.ctx(), &mut self.workspace, scene, canvas);
         }
         self.document
-            .commit_scenes(&before, self.workspace.editor.gesture_open());
+            .commit_scenes(&before, self.workspace.editor.gesture_open() || knobs);
     }
 
     fn vector_keys(

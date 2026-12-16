@@ -280,20 +280,22 @@ impl Scene {
         parent_in(&self.items, id, None)
     }
 
-    /// The animated sources the visible items paint with (the active state
-    /// of each, groups included), each once, in order of first use.
+    /// The animated sources the visible items paint with (every state of
+    /// each, groups included, so that a state switched to live is already
+    /// playing), each once, in order of first use.
     pub fn sources(&self) -> Vec<MediaSource> {
         fn walk(items: &[Item], out: &mut Vec<MediaSource>) {
             for item in items {
                 if !item.visible || item.opacity.get() <= 0.0 {
                     continue;
                 }
-                let state = item.appearance.active_state();
-                for paint in [&state.fill, &state.stroke].into_iter().flatten() {
-                    if let Paint::Source { source } = paint
-                        && !out.contains(source)
-                    {
-                        out.push(source.clone());
+                for state in item.appearance.states() {
+                    for paint in [&state.fill, &state.stroke].into_iter().flatten() {
+                        if let Paint::Source { source } = paint
+                            && !out.contains(source)
+                        {
+                            out.push(source.clone());
+                        }
                     }
                 }
                 walk(item.children(), out);

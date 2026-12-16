@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use prism_audio::{AudioLevels, VoiceCommand};
 use prism_clock::BeatClock;
-use prism_core::vector::Scene;
+use prism_core::vector::{ItemId, Scene};
 use prism_core::{Composition, Effect, GroupId, LayerId, Resolution, ScreenId, Slot, Unit};
 use prism_fx::{EffectChain, EffectRenderer, FrameTime};
 
@@ -19,7 +19,8 @@ use crate::previews::GeneratorPreviews;
 use crate::slot_preview::SlotPreview;
 use prism_render::{
     Compositor, FrameUploader, Gpu, LayerInput, ScreenTarget, SimulatedScreen, SimulationRenderer,
-    StageRenderer, Transition, VectorRenderer, WORKING_FORMAT, solid_color_texture, wgpu,
+    StageRenderer, StateFade, Transition, VectorRenderer, WORKING_FORMAT, solid_color_texture,
+    wgpu,
 };
 
 use crate::lighting::LightingOutput;
@@ -347,6 +348,15 @@ struct Stats {
     gpu_skips: u64,
 }
 
+/// An item of a scene changing state.
+struct RunningFade {
+    scene: usize,
+    item: ItemId,
+    /// Index of the state being left.
+    from: usize,
+    started: Instant,
+}
+
 /// Everything the render thread owns. Driven by [`EngineState::tick`], so
 /// tests can run it frame by frame without a thread.
 pub struct EngineState {
@@ -362,6 +372,8 @@ pub struct EngineState {
     vector: VectorRenderer,
     /// Animated sources the scene on show paints with.
     fills: SceneFills,
+    /// Items of the scenes changing state, fading from the old one.
+    fades: Vec<RunningFade>,
     layers: Vec<LayerRuntime>,
     compositor: Compositor,
     uploader: FrameUploader,
@@ -427,6 +439,7 @@ impl EngineState {
             shown: None,
             vector: VectorRenderer::new(&gpu_for_vector),
             fills: SceneFills::default(),
+            fades: Vec::new(),
             layers: Vec::new(),
             compositor,
             uploader,
@@ -496,7 +509,35 @@ impl EngineState {
     /// Replaces the vector scenes. The scene shown stays shown while it
     /// exists.
     pub fn set_scenes(&mut self, scenes: Vec<Scene>) {
+        let now = Instant::now();
+        // An item whose state changed fades from the old one over the
+        // transition time of its scene.
+        for (index, scene) in scenes.iter().enumerate() {
+            let Some(before) = self.scenes.get(index) else {
+                continue;
+            };
+            if scene.transition_ms == 0 {
+                continue;
+            }
+            for id in scene.all_ids() {
+                let (Some(old), Some(new)) = (before.find(id), scene.find(id)) else {
+                    continue;
+                };
+                let (from, to) = (old.appearance.active(), new.appearance.active());
+                if from != to && old.appearance.states().len() == new.appearance.states().len() {
+                    self.fades.retain(|f| !(f.scene == index && f.item == id));
+                    self.fades.push(RunningFade {
+                        scene: index,
+                        item: id,
+                        from,
+                        started: now,
+                    });
+                }
+            }
+        }
         self.scenes = scenes;
+        let scenes = &self.scenes;
+        self.fades.retain(|f| f.scene < scenes.len());
         self.show_scene(self.wanted);
     }
 
@@ -794,6 +835,13 @@ impl EngineState {
                 }
             }
         }
+        // Fades that have run their time are over.
+        let scenes = &self.scenes;
+        self.fades.retain(|fade| {
+            scenes.get(fade.scene).is_some_and(|scene| {
+                fade.started.elapsed().as_millis() < u128::from(scene.transition_ms)
+            })
+        });
         // The sources of the vector scene on show play at its size.
         match self.shown.and_then(|index| self.scenes.get(index)) {
             Some(scene) => {
@@ -902,6 +950,10 @@ impl EngineState {
         }
         {
             let size = self.program.resolution();
+            let mut time = time;
+            if let Some(scene) = self.shown.and_then(|index| self.scenes.get(index)) {
+                time.dashboard = scene.macros.map(Unit::get);
+            }
             self.fills.draw(
                 &self.fx,
                 &gpu,
@@ -913,7 +965,11 @@ impl EngineState {
         }
         // With effects on the composition, the layers are mixed into an
         // image of their own first.
-        let composition_effects: Vec<&Effect> = self.composition.effects.iter().collect();
+        let shown = self.shown.and_then(|index| self.scenes.get(index));
+        let composition_effects: Vec<&Effect> = match shown {
+            Some(scene) => scene.effects.iter().collect(),
+            None => self.composition.effects.iter().collect(),
+        };
         let resolution = self.program.resolution();
         let mix = prism_fx::is_active(&composition_effects).then(|| {
             self.mix
@@ -1010,17 +1066,32 @@ impl EngineState {
                 None => inputs.extend(layers[range].iter().map(|(_, input)| *input)),
             }
         }
-        let shown = self.shown.and_then(|index| self.scenes.get(index));
         if let Some(scene) = shown {
             // A vector scene replaces the mix of the grid.
             drop(inputs);
+            let fades: Vec<StateFade> = self
+                .fades
+                .iter()
+                .filter(|fade| Some(fade.scene) == self.shown)
+                .map(|fade| StateFade {
+                    item: fade.item,
+                    from: fade.from,
+                    progress: if scene.transition_ms == 0 {
+                        1.0
+                    } else {
+                        fade.started.elapsed().as_secs_f32() * 1000.0 / scene.transition_ms as f32
+                    },
+                })
+                .collect();
+            let destination = mix.as_ref().map_or(&self.program.view, |(_, view)| view);
             self.vector.encode(
                 &gpu.device,
                 &gpu.queue,
                 &mut encoder,
                 scene,
                 &self.fills.images(),
-                &self.program.view,
+                &fades,
+                destination,
                 resolution,
             );
         } else {
@@ -1028,6 +1099,22 @@ impl EngineState {
             self.compositor
                 .encode(&gpu.device, &gpu.queue, &mut encoder, &inputs, destination);
             drop(inputs);
+        }
+        if let (Some((_, view)), Some(scene)) = (&mix, shown) {
+            // The effects of a scene follow its macros.
+            let mut time = time;
+            time.dashboard = scene.macros.map(Unit::get);
+            self.composition_effects.apply_into(
+                &self.fx,
+                &gpu.device,
+                &gpu.queue,
+                &mut encoder,
+                &composition_effects,
+                view,
+                (resolution.width, resolution.height),
+                time,
+                &self.program.view,
+            );
         }
         if let (Some((_, view)), None) = (&mix, shown) {
             // Envelopes of the composition start at the last launch.

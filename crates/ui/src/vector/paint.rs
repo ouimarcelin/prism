@@ -133,32 +133,8 @@ fn generator_editor(ui: &mut egui::Ui, id: &str, generator: &mut Effect) -> bool
             }
         });
     // Settings follow the kind that may just have changed.
-    let Some(info) = find_generator(&generator.kind) else {
-        return changed;
-    };
-    let own = info.common.unwrap_or(info.params.len());
-    for param in &info.params[..own] {
-        let mut value = generator.param(param.id).unwrap_or(param.default);
-        let before = value;
-        ui.horizontal(|ui| {
-            ui.label(param.label);
-            if param.choices.is_empty() {
-                ui.add(egui::Slider::new(&mut value, param.min..=param.max));
-            } else {
-                let at = (value.round().max(0.0) as usize).min(param.choices.len() - 1);
-                egui::ComboBox::from_id_salt((id, param.id))
-                    .selected_text(param.choices[at])
-                    .show_ui(ui, |ui| {
-                        for (index, name) in param.choices.iter().enumerate() {
-                            ui.selectable_value(&mut value, index as f32, *name);
-                        }
-                    });
-            }
-        });
-        if value != before {
-            generator.set_param(param.id, value);
-            changed = true;
-        }
+    if let Some(info) = find_generator(&generator.kind) {
+        changed |= super::effects::params_editor(ui, id, info, generator);
     }
     changed
 }

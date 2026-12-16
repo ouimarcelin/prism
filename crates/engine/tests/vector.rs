@@ -231,3 +231,98 @@ fn a_scene_with_a_missing_file_still_draws_its_other_shapes() {
         "the broken file shows nothing"
     );
 }
+
+fn pixel_at(gpu: &Gpu, state: &EngineState, x: usize, y: usize) -> [f32; 4] {
+    let image = pixels(gpu, state);
+    image[y * state.program().resolution().width as usize + x]
+}
+
+#[test]
+fn the_effects_of_a_scene_change_the_whole_image() {
+    let Some(gpu) = gpu() else { return };
+    let mut state = EngineState::new(Arc::clone(&gpu), composition());
+    let mut scene = scene();
+    scene.effects.push(prism_core::Effect::new("invert"));
+    state.set_scenes(vec![scene]);
+    state.show_scene(Some(0));
+    state.tick(Instant::now());
+    // Red inverted is cyan.
+    assert!(near(pixel_at(&gpu, &state, 8, 8), [0.0, 1.0, 1.0, 1.0]));
+}
+
+#[test]
+fn a_macro_of_the_scene_drives_a_linked_setting_of_a_generator_fill() {
+    let Some(gpu) = gpu() else { return };
+    let mut state = EngineState::new(Arc::clone(&gpu), composition());
+    let mut scene = generated(0.0);
+    // The brightness of the (red) solid colour follows the first macro.
+    let id = scene.items()[0].id;
+    if let Some(Paint::Source { source }) = &mut scene
+        .find_mut(id)
+        .unwrap()
+        .appearance
+        .active_state_mut()
+        .fill
+    {
+        source
+            .generator_mut()
+            .unwrap()
+            .links
+            .insert("brightness".into(), 0);
+    }
+    scene.macros[0] = prism_core::Unit::new(0.5);
+    state.set_scenes(vec![scene.clone()]);
+    state.show_scene(Some(0));
+    state.tick(Instant::now());
+    let half = pixel_at(&gpu, &state, 8, 8);
+    assert!(half[0] > 0.3 && half[0] < 0.7, "half brightness: {half:?}");
+    scene.macros[0] = prism_core::Unit::new(1.0);
+    state.set_scenes(vec![scene]);
+    state.tick(Instant::now());
+    assert!(near(pixel_at(&gpu, &state, 8, 8), RED));
+}
+
+#[test]
+fn switching_state_fades_from_the_old_one_over_the_transition_time() {
+    let Some(gpu) = gpu() else { return };
+    let mut state = EngineState::new(Arc::clone(&gpu), composition());
+    let mut scene = scene();
+    scene.transition_ms = 300;
+    let id = scene.items()[0].id;
+    let blue = prism_core::vector::State {
+        name: "bleu".into(),
+        fill: Some(Paint::Solid {
+            color: [0.0, 0.0, 1.0, 1.0],
+        }),
+        stroke: None,
+    };
+    scene.find_mut(id).unwrap().appearance.add_state(blue);
+    state.set_scenes(vec![scene.clone()]);
+    state.show_scene(Some(0));
+    state.tick(Instant::now());
+    assert!(near(pixel_at(&gpu, &state, 8, 8), RED));
+    scene
+        .find_mut(id)
+        .unwrap()
+        .appearance
+        .set_active(1)
+        .unwrap();
+    state.set_scenes(vec![scene.clone()]);
+    state.tick(Instant::now());
+    let early = pixel_at(&gpu, &state, 8, 8);
+    assert!(early[0] > 0.5, "still mostly the old red: {early:?}");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    state.tick(Instant::now());
+    assert!(near(pixel_at(&gpu, &state, 8, 8), [0.0, 0.0, 1.0, 1.0]));
+    // With no transition time the change is immediate.
+    scene.transition_ms = 0;
+    scene
+        .find_mut(id)
+        .unwrap()
+        .appearance
+        .set_active(0)
+        .unwrap();
+    state.set_scenes(vec![scene]);
+    state.tick(Instant::now());
+    assert!(near(pixel_at(&gpu, &state, 8, 8), RED));
+}

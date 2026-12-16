@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 use prism_core::vector::Scene;
 use prism_core::{MediaSource, Resolution};
 
-use super::draw_list::{MeshCache, Vertex, draw_list};
+use super::draw_list::{MeshCache, StateFade, Vertex, draw_list_fading};
 use crate::gpu::{Gpu, WORKING_FORMAT};
 
 /// Samples per pixel when the GPU can resolve them in the working format.
@@ -248,7 +248,7 @@ impl VectorRenderer {
     /// [`WORKING_FORMAT`] view of `resolution`, usable as a render
     /// attachment. The target is cleared to transparent first.
     ///
-    /// `images` holds the current image of each animated source the scene
+    /// `fades` lists the items changing state. `images` holds the current image of each animated source the scene
     /// paints with, premultiplied and in a non-sRGB format; a source with
     /// no image yet is left undrawn.
     ///
@@ -262,10 +262,11 @@ impl VectorRenderer {
         encoder: &mut wgpu::CommandEncoder,
         scene: &Scene,
         images: &[(MediaSource, &wgpu::TextureView)],
+        fades: &[StateFade],
         target: &wgpu::TextureView,
         resolution: Resolution,
     ) {
-        let draw = draw_list(scene, &mut self.cache);
+        let draw = draw_list_fading(scene, &mut self.cache, fades);
         let size = [resolution.width as f32, resolution.height as f32, 0.0, 0.0];
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&size));
         let has_triangles = !draw.indices.is_empty();
