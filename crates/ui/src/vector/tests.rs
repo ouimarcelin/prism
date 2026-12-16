@@ -1,0 +1,527 @@
+//! Gesture tests: the pointer is simulated with positions in scene pixels.
+
+use prism_core::vector::{Anchor, ItemId, ItemKind, Pos, Scene, rectangle};
+
+use super::editor::{EditKey, Editor, Mods};
+use super::tool::Tool;
+
+const NONE: Mods = Mods {
+    shift: false,
+    alt: false,
+    command: false,
+};
+const SHIFT: Mods = Mods {
+    shift: true,
+    ..NONE
+};
+const ALT: Mods = Mods { alt: true, ..NONE };
+const COMMAND: Mods = Mods {
+    command: true,
+    ..NONE
+};
+
+fn p(x: f32, y: f32) -> Pos {
+    Pos::new(x, y)
+}
+
+fn editor(tool: Tool) -> Editor {
+    let mut editor = Editor::default();
+    editor.tool = tool;
+    editor
+}
+
+/// Press at `from`, drag in steps to `to`, release there.
+fn gesture(editor: &mut Editor, scene: &mut Scene, from: Pos, to: Pos, mods: Mods) {
+    editor.press(scene, from, mods);
+    for step in 1..=4 {
+        let t = step as f32 / 4.0;
+        editor.drag(
+            scene,
+            p(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t),
+            mods,
+        );
+    }
+    editor.release(scene, to, mods);
+}
+
+fn click(editor: &mut Editor, scene: &mut Scene, at: Pos, mods: Mods) {
+    editor.press(scene, at, mods);
+    editor.release(scene, at, mods);
+}
+
+fn anchors_of(scene: &Scene, id: ItemId) -> Vec<Anchor> {
+    match &scene.find(id).unwrap().kind {
+        ItemKind::Shape { anchors, .. } => anchors.clone(),
+        ItemKind::Group { .. } => panic!("a group"),
+    }
+}
+
+fn first(scene: &Scene) -> ItemId {
+    scene.items()[0].id
+}
+
+/// A scene with a 100 × 100 square at the origin, filled, and its id.
+fn with_square() -> (Scene, ItemId) {
+    let mut scene = Scene::new("t");
+    let id = scene
+        .add_shape(None, "carré", rectangle(p(0.0, 0.0), p(100.0, 100.0)), true)
+        .unwrap();
+    scene.find_mut(id).unwrap().appearance = super::editor::Style::default().appearance(true);
+    (scene, id)
+}
+
+fn bounds(scene: &Scene, id: ItemId) -> (Pos, Pos) {
+    let b = scene.bounds_of(id).unwrap();
+    (b.min, b.max)
+}
+
+// ---------------------------------------------------------------- shapes
+
+#[test]
+fn the_rectangle_tool_draws_from_corner_to_corner_and_selects_it() {
+    let mut scene = Scene::new("t");
+    let mut e = editor(Tool::Rectangle);
+    gesture(&mut e, &mut scene, p(10.0, 20.0), p(110.0, 70.0), NONE);
+    assert_eq!(scene.items().len(), 1);
+    let id = first(&scene);
+    assert_eq!(bounds(&scene, id), (p(10.0, 20.0), p(110.0, 70.0)));
+    assert_eq!(e.selection, vec![id]);
+    assert!(
+        scene
+            .find(id)
+            .unwrap()
+            .appearance
+            .active_state()
+            .fill
+            .is_some()
+    );
+}
+
+#[test]
+fn a_click_with_a_shape_tool_draws_nothing() {
+    let mut scene = Scene::new("t");
+    for tool in [Tool::Rectangle, Tool::Ellipse] {
+        let mut e = editor(tool);
+        click(&mut e, &mut scene, p(10.0, 10.0), NONE);
+    }
+    assert!(scene.items().is_empty());
+}
+
+#[test]
+fn shift_makes_a_square_and_alt_draws_from_the_centre() {
+    let mut scene = Scene::new("t");
+    let mut e = editor(Tool::Rectangle);
+    gesture(&mut e, &mut scene, p(0.0, 0.0), p(100.0, 40.0), SHIFT);
+    assert_eq!(
+        bounds(&scene, first(&scene)),
+        (p(0.0, 0.0), p(100.0, 100.0))
+    );
+    let mut scene = Scene::new("t");
+    gesture(&mut e, &mut scene, p(50.0, 50.0), p(80.0, 70.0), ALT);
+    assert_eq!(
+        bounds(&scene, first(&scene)),
+        (p(20.0, 30.0), p(80.0, 70.0))
+    );
+}
+
+#[test]
+fn the_ellipse_tool_draws_a_smooth_closed_shape() {
+    let mut scene = Scene::new("t");
+    let mut e = editor(Tool::Ellipse);
+    gesture(&mut e, &mut scene, p(0.0, 0.0), p(80.0, 40.0), NONE);
+    let anchors = anchors_of(&scene, first(&scene));
+    assert_eq!(anchors.len(), 4);
+    assert!(anchors.iter().all(|a| a.smooth));
+}
+
+// ------------------------------------------------------------- selection
+
+#[test]
+fn a_click_selects_the_item_under_the_pointer_and_empty_space_clears() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Selection);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    assert_eq!(e.selection, vec![id]);
+    click(&mut e, &mut scene, p(500.0, 500.0), NONE);
+    assert!(e.selection.is_empty());
+}
+
+#[test]
+fn shift_click_adds_and_removes_from_the_selection() {
+    let (mut scene, a) = with_square();
+    let b = scene
+        .add_shape(None, "b", rectangle(p(200.0, 0.0), p(300.0, 100.0)), true)
+        .unwrap();
+    scene.find_mut(b).unwrap().appearance = super::editor::Style::default().appearance(true);
+    let mut e = editor(Tool::Selection);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    click(&mut e, &mut scene, p(250.0, 50.0), SHIFT);
+    assert_eq!(e.selection, vec![a, b]);
+    click(&mut e, &mut scene, p(50.0, 50.0), SHIFT);
+    assert_eq!(e.selection, vec![b]);
+}
+
+#[test]
+fn a_marquee_selects_what_it_touches() {
+    let (mut scene, a) = with_square();
+    let b = scene
+        .add_shape(None, "b", rectangle(p(200.0, 0.0), p(300.0, 100.0)), true)
+        .unwrap();
+    let mut e = editor(Tool::Selection);
+    gesture(&mut e, &mut scene, p(-10.0, -10.0), p(150.0, 150.0), NONE);
+    assert_eq!(e.selection, vec![a]);
+    gesture(&mut e, &mut scene, p(-80.0, -80.0), p(400.0, 150.0), NONE);
+    assert_eq!(e.selection, vec![a, b]);
+    assert!(!e.gesture_open());
+}
+
+#[test]
+fn locked_items_are_not_selected() {
+    let (mut scene, a) = with_square();
+    scene.find_mut(a).unwrap().locked = true;
+    let mut e = editor(Tool::Selection);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    gesture(&mut e, &mut scene, p(-10.0, -10.0), p(150.0, 150.0), NONE);
+    assert!(e.selection.is_empty());
+}
+
+// ------------------------------------------------------------- move/scale
+
+#[test]
+fn dragging_an_item_moves_it() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Selection);
+    gesture(&mut e, &mut scene, p(50.0, 50.0), p(80.0, 70.0), NONE);
+    assert_eq!(bounds(&scene, id), (p(30.0, 20.0), p(130.0, 120.0)));
+    assert_eq!(e.selection, vec![id]);
+}
+
+#[test]
+fn a_click_without_travel_moves_nothing() {
+    let (mut scene, id) = with_square();
+    let before = scene.clone();
+    let mut e = editor(Tool::Selection);
+    e.press(&mut scene, p(50.0, 50.0), NONE);
+    e.drag(&mut scene, p(50.5, 50.5), NONE);
+    e.release(&mut scene, p(50.5, 50.5), NONE);
+    assert_eq!(scene, before);
+    assert_eq!(e.selection, vec![id]);
+}
+
+#[test]
+fn shift_keeps_a_move_on_a_multiple_of_45_degrees() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Selection);
+    gesture(&mut e, &mut scene, p(50.0, 50.0), p(90.0, 58.0), SHIFT);
+    let (min, _) = bounds(&scene, id);
+    assert!((min.y - 0.0).abs() < 1e-3, "horizontal: {min:?}");
+    assert!(min.x > 30.0);
+}
+
+#[test]
+fn alt_drag_moves_a_copy_and_leaves_the_original() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Selection);
+    gesture(&mut e, &mut scene, p(50.0, 50.0), p(250.0, 50.0), ALT);
+    assert_eq!(scene.items().len(), 2);
+    assert_eq!(bounds(&scene, id), (p(0.0, 0.0), p(100.0, 100.0)));
+    let copy = e.selection[0];
+    assert_ne!(copy, id);
+    assert_eq!(bounds(&scene, copy), (p(200.0, 0.0), p(300.0, 100.0)));
+}
+
+#[test]
+fn dragging_a_corner_handle_resizes_from_the_opposite_corner() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Selection);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    gesture(&mut e, &mut scene, p(100.0, 100.0), p(200.0, 150.0), NONE);
+    assert_eq!(bounds(&scene, id), (p(0.0, 0.0), p(200.0, 150.0)));
+}
+
+#[test]
+fn shift_resize_keeps_proportions_and_alt_scales_from_the_centre() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Selection);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    gesture(&mut e, &mut scene, p(100.0, 100.0), p(200.0, 150.0), SHIFT);
+    let (min, max) = bounds(&scene, id);
+    assert!(
+        ((max.x - min.x) - (max.y - min.y)).abs() < 1e-3,
+        "{min:?} {max:?}"
+    );
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Selection);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    gesture(&mut e, &mut scene, p(100.0, 100.0), p(150.0, 150.0), ALT);
+    assert_eq!(bounds(&scene, id), (p(-50.0, -50.0), p(150.0, 150.0)));
+}
+
+#[test]
+fn a_side_handle_resizes_one_axis_only() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Selection);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    gesture(&mut e, &mut scene, p(100.0, 50.0), p(180.0, 90.0), NONE);
+    assert_eq!(bounds(&scene, id), (p(0.0, 0.0), p(180.0, 100.0)));
+}
+
+#[test]
+fn dragging_outside_a_corner_rotates_around_the_centre() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Selection);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    // Just outside the bottom right corner, a quarter turn clockwise on screen.
+    gesture(&mut e, &mut scene, p(112.0, 112.0), p(-12.0, 112.0), NONE);
+    let (min, max) = bounds(&scene, id);
+    assert!(
+        (max.x - min.x - 100.0).abs() < 0.5,
+        "a square stays 100 wide: {min:?} {max:?}"
+    );
+    let anchors = anchors_of(&scene, id);
+    assert!(
+        (anchors[0].position.x - 100.0).abs() < 0.5 || (anchors[0].position.x - 0.0).abs() < 0.5
+    );
+    assert!(anchors[0].position != p(0.0, 0.0), "the first corner moved");
+}
+
+#[test]
+fn moving_a_selected_group_moves_its_members() {
+    let (mut scene, a) = with_square();
+    let b = scene
+        .add_shape(None, "b", rectangle(p(200.0, 0.0), p(300.0, 100.0)), true)
+        .unwrap();
+    scene.find_mut(b).unwrap().appearance = super::editor::Style::default().appearance(true);
+    let g = scene.group(&[a, b]).unwrap();
+    let mut e = editor(Tool::Selection);
+    gesture(&mut e, &mut scene, p(50.0, 50.0), p(60.0, 50.0), NONE);
+    assert_eq!(e.selection, vec![g]);
+    assert_eq!(bounds(&scene, a).0, p(10.0, 0.0));
+    assert_eq!(bounds(&scene, b).0, p(210.0, 0.0));
+}
+
+// ------------------------------------------------------------------ keys
+
+#[test]
+fn arrow_keys_nudge_by_one_pixel_and_shift_by_ten() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Selection);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    assert!(e.key(&mut scene, EditKey::Right, NONE));
+    assert!(e.key(&mut scene, EditKey::Down, SHIFT));
+    assert_eq!(bounds(&scene, id).0, p(1.0, 10.0));
+    let mut empty = editor(Tool::Selection);
+    assert!(
+        !empty.key(&mut scene, EditKey::Left, NONE),
+        "nothing selected"
+    );
+}
+
+#[test]
+fn delete_removes_the_selection_and_forgets_it() {
+    let (mut scene, _) = with_square();
+    let mut e = editor(Tool::Selection);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    assert!(e.key(&mut scene, EditKey::Delete, NONE));
+    assert!(scene.items().is_empty());
+    assert!(e.selection.is_empty());
+    assert!(!e.key(&mut scene, EditKey::Delete, NONE));
+}
+
+#[test]
+fn select_all_takes_every_visible_unlocked_item() {
+    let (mut scene, a) = with_square();
+    let b = scene
+        .add_shape(None, "b", rectangle(p(200.0, 0.0), p(300.0, 100.0)), true)
+        .unwrap();
+    let c = scene
+        .add_shape(None, "c", rectangle(p(400.0, 0.0), p(500.0, 100.0)), true)
+        .unwrap();
+    scene.find_mut(c).unwrap().locked = true;
+    let mut e = editor(Tool::Selection);
+    assert!(e.key(&mut scene, EditKey::SelectAll, NONE));
+    assert_eq!(e.selection, vec![a, b]);
+}
+
+#[test]
+fn prune_forgets_items_and_anchors_that_are_gone() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Direct);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    assert!(!e.anchors.is_empty());
+    scene.remove(id).unwrap();
+    e.prune(&scene);
+    assert!(e.selection.is_empty() && e.anchors.is_empty());
+}
+
+#[test]
+fn the_command_key_swaps_between_the_two_selection_tools() {
+    assert_eq!(
+        editor(Tool::Selection).effective_tool(COMMAND),
+        Tool::Direct
+    );
+    assert_eq!(
+        editor(Tool::Direct).effective_tool(COMMAND),
+        Tool::Selection
+    );
+    assert_eq!(editor(Tool::Pen).effective_tool(COMMAND), Tool::Direct);
+    assert_eq!(
+        editor(Tool::Rectangle).effective_tool(COMMAND),
+        Tool::Rectangle
+    );
+}
+
+// -------------------------------------------------------- direct selection
+
+#[test]
+fn a_click_on_the_fill_selects_every_anchor_and_a_drag_moves_the_shape() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Direct);
+    gesture(&mut e, &mut scene, p(50.0, 50.0), p(70.0, 60.0), NONE);
+    assert_eq!(e.anchors.len(), 4);
+    assert_eq!(bounds(&scene, id), (p(20.0, 10.0), p(120.0, 110.0)));
+}
+
+#[test]
+fn dragging_one_anchor_moves_only_that_anchor() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Direct);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    click(&mut e, &mut scene, p(100.0, 100.0), NONE);
+    assert_eq!(e.anchors.len(), 1, "a click on a point selects that point");
+    gesture(&mut e, &mut scene, p(100.0, 100.0), p(140.0, 130.0), NONE);
+    let anchors = anchors_of(&scene, id);
+    assert_eq!(anchors[2].position, p(140.0, 130.0));
+    assert_eq!(anchors[0].position, p(0.0, 0.0));
+    assert_eq!(anchors[1].position, p(100.0, 0.0));
+}
+
+#[test]
+fn shift_click_adds_anchors_and_a_marquee_selects_the_ones_inside() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Direct);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    click(&mut e, &mut scene, p(0.0, 0.0), NONE);
+    click(&mut e, &mut scene, p(100.0, 0.0), SHIFT);
+    assert_eq!(e.anchors.len(), 2);
+    gesture(&mut e, &mut scene, p(-20.0, -20.0), p(120.0, 20.0), NONE);
+    assert_eq!(
+        e.anchors.iter().map(|(_, i)| *i).collect::<Vec<_>>(),
+        vec![0, 1],
+        "the top two corners"
+    );
+    assert_eq!(e.selection, vec![id]);
+}
+
+#[test]
+fn dragging_a_straight_segment_moves_both_of_its_anchors() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Direct);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    click(&mut e, &mut scene, p(500.0, 500.0), NONE);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    gesture(&mut e, &mut scene, p(50.0, 0.0), p(50.0, -30.0), NONE);
+    let anchors = anchors_of(&scene, id);
+    assert_eq!(anchors[0].position, p(0.0, -30.0));
+    assert_eq!(anchors[1].position, p(100.0, -30.0));
+    assert_eq!(anchors[2].position, p(100.0, 100.0));
+}
+
+#[test]
+fn dragging_a_curved_segment_bends_it_through_the_pointer() {
+    let mut scene = Scene::new("t");
+    let id = scene
+        .add_shape(
+            None,
+            "e",
+            prism_core::vector::ellipse(p(0.0, 0.0), p(100.0, 100.0)),
+            true,
+        )
+        .unwrap();
+    let mut e = editor(Tool::Direct);
+    e.selection = vec![id];
+    // The arc from the right point to the bottom one passes near (85.4, 85.4).
+    let (segment, t) = super::hit::hit_segment(&scene, id, p(85.35, 85.35), 3.0).unwrap();
+    assert_eq!(segment, 0);
+    assert!((t - 0.5).abs() < 0.1);
+    gesture(&mut e, &mut scene, p(85.35, 85.35), p(110.0, 110.0), NONE);
+    let (_, d) =
+        prism_core::vector::nearest_on_path(&anchors_of(&scene, id), true, p(110.0, 110.0))
+            .map(|(s, t, d)| (s, d + t * 0.0))
+            .unwrap();
+    assert!(d < 8.0, "the curve now passes near the pointer: {d}");
+}
+
+#[test]
+fn dragging_a_handle_of_a_smooth_point_mirrors_the_other_one() {
+    let mut scene = Scene::new("t");
+    let id = scene
+        .add_shape(
+            None,
+            "e",
+            prism_core::vector::ellipse(p(0.0, 0.0), p(100.0, 100.0)),
+            true,
+        )
+        .unwrap();
+    let mut e = editor(Tool::Direct);
+    e.selection = vec![id];
+    e.anchors.insert((id, 0));
+    let before = anchors_of(&scene, id)[0];
+    gesture(&mut e, &mut scene, before.handle_out, p(100.0, 90.0), NONE);
+    let after = anchors_of(&scene, id)[0];
+    assert_eq!(after.handle_out, p(100.0, 90.0));
+    assert!((after.handle_in.x - 100.0).abs() < 1e-3);
+    assert!(
+        after.handle_in.y < 50.0,
+        "the other handle swung to the opposite side: {after:?}"
+    );
+    assert!(after.smooth);
+}
+
+#[test]
+fn alt_on_a_handle_breaks_the_symmetry() {
+    let mut scene = Scene::new("t");
+    let id = scene
+        .add_shape(
+            None,
+            "e",
+            prism_core::vector::ellipse(p(0.0, 0.0), p(100.0, 100.0)),
+            true,
+        )
+        .unwrap();
+    let mut e = editor(Tool::Direct);
+    e.selection = vec![id];
+    e.anchors.insert((id, 0));
+    let before = anchors_of(&scene, id)[0];
+    gesture(&mut e, &mut scene, before.handle_out, p(130.0, 90.0), ALT);
+    let after = anchors_of(&scene, id)[0];
+    assert_eq!(after.handle_in, before.handle_in, "the other handle stays");
+    assert!(!after.smooth);
+}
+
+#[test]
+fn delete_in_direct_selection_removes_anchors_but_keeps_a_valid_shape() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Direct);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    click(&mut e, &mut scene, p(0.0, 0.0), NONE);
+    assert!(e.key(&mut scene, EditKey::Delete, NONE));
+    assert_eq!(anchors_of(&scene, id).len(), 3);
+    // Selecting every anchor removes the shape itself.
+    click(&mut e, &mut scene, p(80.0, 80.0), NONE);
+    assert_eq!(e.anchors.len(), 3);
+    assert!(e.key(&mut scene, EditKey::Delete, NONE));
+    assert!(scene.items().is_empty());
+}
+
+#[test]
+fn nudging_in_direct_selection_moves_the_selected_anchors() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Direct);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    click(&mut e, &mut scene, p(100.0, 100.0), NONE);
+    assert!(e.key(&mut scene, EditKey::Up, SHIFT));
+    let anchors = anchors_of(&scene, id);
+    assert_eq!(anchors[2].position, p(100.0, 90.0));
+    assert_eq!(anchors[1].position, p(100.0, 0.0));
+}

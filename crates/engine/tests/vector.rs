@@ -135,3 +135,13 @@ fn removing_the_scenes_stops_showing_them() {
     assert_eq!(state.shown_scene(), None);
     state.tick(Instant::now());
 }
+
+#[test]
+fn asking_for_a_scene_before_it_exists_shows_it_once_it_does() {
+    let Some(gpu) = gpu() else { return };
+    let mut state = EngineState::new(gpu, composition());
+    state.show_scene(Some(0));
+    assert_eq!(state.shown_scene(), None);
+    state.set_scenes(vec![scene()]);
+    assert_eq!(state.shown_scene(), Some(0));
+}

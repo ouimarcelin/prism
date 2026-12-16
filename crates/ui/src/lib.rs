@@ -37,6 +37,7 @@ mod slider;
 mod stage;
 mod theme;
 mod timecode;
+mod vector;
 
 pub use document::{Document, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, is_image, is_video};
 pub use panel::{Action, AudioStatus, ControlPanel, FrameInfo, MidiStatus, Screen};

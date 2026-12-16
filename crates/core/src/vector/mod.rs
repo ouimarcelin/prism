@@ -5,11 +5,16 @@
 //! shares none of its types.
 
 mod appearance;
+mod edit;
 mod geometry;
 mod item;
 mod scene;
 
 pub use appearance::{Appearance, Cap, Gradient, Join, Paint, State, StrokeStyle};
+pub use edit::{
+    Affine, contains, distance_to_path, ellipse, flatten, nearest_on_path, point_at, rectangle,
+    remove_anchor, split_segment,
+};
 pub use geometry::{Anchor, Bounds, Pos, bounds, segments};
 pub use item::{Item, ItemId, ItemKind};
 pub use scene::{Placement, Scene};

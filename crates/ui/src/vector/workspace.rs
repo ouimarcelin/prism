@@ -1,0 +1,490 @@
+//! The work plane: the toolbox, the canvas where the scene is edited with
+//! the pointer, and the panel of the look of the selection.
+
+use egui::{Color32, CursorIcon, Key, Pos2, Rect, Sense, Stroke, Vec2, pos2};
+use prism_core::vector::{Bounds, ItemId, ItemKind, Paint, Pos, Scene, flatten};
+use prism_core::{Resolution, Unit};
+
+use super::editor::{EditKey, Editor, Mods};
+use super::tool::Tool;
+use crate::theme::Emphasis;
+
+const ACCENT: Color32 = Color32::from_rgb(52, 140, 255);
+
+/// What the pointer did over the canvas this frame, in screen points.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PointerInput {
+    /// Whether the pointer is over the canvas.
+    pub(crate) hover: bool,
+    pub(crate) pos: Option<Pos2>,
+    pub(crate) pressed: bool,
+    pub(crate) down: bool,
+    pub(crate) released: bool,
+    pub(crate) mods: Mods,
+    /// Space bar held: the hand, whatever the tool.
+    pub(crate) space: bool,
+    pub(crate) middle_down: bool,
+    pub(crate) delta: Vec2,
+    /// Zoom factor of this frame (1.0 for none).
+    pub(crate) zoom: f32,
+    /// Scroll of this frame, in points.
+    pub(crate) scroll: Vec2,
+}
+
+/// The editor and the parts of the interface state around it.
+#[derive(Debug, Default)]
+pub(crate) struct Workspace {
+    pub(crate) editor: Editor,
+    /// Whether the press that started the current gesture was on the canvas.
+    active: bool,
+    panning: bool,
+    /// Size of the scene the view was last fitted to.
+    fitted: Option<Resolution>,
+}
+
+fn mods_of(modifiers: egui::Modifiers) -> Mods {
+    Mods {
+        shift: modifiers.shift,
+        alt: modifiers.alt,
+        command: modifiers.command,
+    }
+}
+
+impl Workspace {
+    /// Starts in the selection tool.
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fits the view to the scene the first time and when its size changes.
+    pub(crate) fn fit_if_new(&mut self, canvas: Rect, scene: &Scene) {
+        if self.fitted != Some(scene.resolution) {
+            self.fit(canvas, scene);
+        }
+    }
+
+    pub(crate) fn fit(&mut self, canvas: Rect, scene: &Scene) {
+        self.editor.view.fit(
+            canvas,
+            (
+                scene.resolution.width as f32,
+                scene.resolution.height as f32,
+            ),
+        );
+        self.fitted = Some(scene.resolution);
+    }
+
+    /// Applies one frame of pointer input over the canvas whose top left
+    /// corner is `origin`.
+    pub(crate) fn pointer(&mut self, scene: &mut Scene, origin: Pos2, input: &PointerInput) {
+        let editor = &mut self.editor;
+        if input.hover {
+            if input.zoom.is_finite()
+                && (input.zoom - 1.0).abs() > 1e-4
+                && let Some(at) = input.pos
+            {
+                editor.view.zoom_at(origin, at, input.zoom);
+            }
+            editor.view.pan(input.scroll);
+        }
+        let tool = if input.space || input.middle_down {
+            Tool::Hand
+        } else {
+            editor.effective_tool(input.mods)
+        };
+        if input.pressed && input.hover {
+            self.active = true;
+            self.panning = tool == Tool::Hand;
+            if tool == Tool::Zoom
+                && let Some(at) = input.pos
+            {
+                let factor = if input.mods.alt { 0.5 } else { 2.0 };
+                self.editor.view.zoom_at(origin, at, factor);
+            }
+        }
+        if !self.active {
+            return;
+        }
+        if self.panning || tool == Tool::Zoom {
+            if input.down {
+                self.editor.view.pan(if self.panning {
+                    input.delta
+                } else {
+                    Vec2::ZERO
+                });
+            }
+            if input.released || !input.down {
+                self.active = false;
+            }
+            return;
+        }
+        let Some(at) = input.pos else { return };
+        let point = self.editor.view.to_scene(origin, at);
+        if input.pressed {
+            self.editor.press(scene, point, input.mods);
+        } else if input.down {
+            self.editor.drag(scene, point, input.mods);
+        }
+        if input.released {
+            self.editor.release(scene, point, input.mods);
+            self.active = false;
+        }
+        self.editor.prune(scene);
+    }
+
+    /// Handles a key. Returns whether the scene changed.
+    pub(crate) fn key(&mut self, scene: &mut Scene, key: Key, mods: Mods, canvas: Rect) -> bool {
+        if mods.command {
+            return match key {
+                Key::A => self.editor.key(scene, EditKey::SelectAll, mods),
+                Key::Num0 => {
+                    self.fit(canvas, scene);
+                    false
+                }
+                Key::Num1 => {
+                    let at = canvas.center();
+                    let zoom = self.editor.view.zoom;
+                    self.editor.view.zoom_at(canvas.min, at, 1.0 / zoom);
+                    false
+                }
+                Key::Plus | Key::Equals => {
+                    self.editor.view.zoom_at(canvas.min, canvas.center(), 1.25);
+                    false
+                }
+                Key::Minus => {
+                    self.editor.view.zoom_at(canvas.min, canvas.center(), 0.8);
+                    false
+                }
+                _ => false,
+            };
+        }
+        if !mods.alt
+            && let Some(tool) = Tool::from_key(key, mods.shift)
+        {
+            self.editor.tool = tool;
+            return false;
+        }
+        let edit = match key {
+            Key::ArrowLeft => EditKey::Left,
+            Key::ArrowRight => EditKey::Right,
+            Key::ArrowUp => EditKey::Up,
+            Key::ArrowDown => EditKey::Down,
+            Key::Delete | Key::Backspace => EditKey::Delete,
+            Key::Enter => EditKey::Enter,
+            Key::Escape => EditKey::Escape,
+            _ => return false,
+        };
+        let changed = self.editor.key(scene, edit, mods);
+        self.editor.prune(scene);
+        changed
+    }
+}
+
+/// The toolbox, one button per tool.
+pub(crate) fn toolbox(ui: &mut egui::Ui, workspace: &mut Workspace) {
+    ui.spacing_mut().item_spacing = Vec2::splat(4.0);
+    for tool in Tool::ALL {
+        let selected = workspace.editor.tool == tool;
+        let button = egui::Button::new(egui::RichText::new(tool.glyph()).monospace())
+            .selected(selected)
+            .min_size(Vec2::splat(32.0));
+        if ui.add(button).on_hover_text(tool.name()).clicked() {
+            workspace.editor.tool = tool;
+        }
+    }
+}
+
+fn shapes_of(scene: &Scene, ids: &[ItemId], out: &mut Vec<ItemId>) {
+    for id in ids {
+        let Some(item) = scene.find(*id) else {
+            continue;
+        };
+        match &item.kind {
+            ItemKind::Shape { .. } => out.push(*id),
+            ItemKind::Group { children, .. } => {
+                let members: Vec<ItemId> = children.iter().map(|c| c.id).collect();
+                shapes_of(scene, &members, out);
+            }
+        }
+    }
+}
+
+/// The canvas: the rendered scene with the outlines, points and handles of
+/// the selection over it. Returns the rectangle it took.
+pub(crate) fn canvas(
+    ui: &mut egui::Ui,
+    workspace: &mut Workspace,
+    scene: &mut Scene,
+    preview: Option<(egui::TextureId, Resolution)>,
+) -> Rect {
+    let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
+    let rect = response.rect;
+    let origin = rect.min;
+    workspace.fit_if_new(rect, scene);
+
+    let input = ui.input(|i| PointerInput {
+        hover: response.hovered(),
+        pos: i.pointer.interact_pos(),
+        pressed: i.pointer.primary_pressed(),
+        down: i.pointer.primary_down(),
+        released: i.pointer.primary_released(),
+        mods: mods_of(i.modifiers),
+        space: i.key_down(Key::Space),
+        middle_down: i.pointer.middle_down(),
+        delta: i.pointer.delta(),
+        zoom: if response.hovered() {
+            i.zoom_delta()
+        } else {
+            1.0
+        },
+        scroll: if response.hovered() && !i.modifiers.command {
+            i.smooth_scroll_delta
+        } else {
+            Vec2::ZERO
+        },
+    });
+    workspace.pointer(scene, origin, &input);
+
+    let view = workspace.editor.view;
+    let board = Rect::from_two_pos(
+        view.to_screen(origin, Pos::new(0.0, 0.0)),
+        view.to_screen(
+            origin,
+            Pos::new(
+                scene.resolution.width as f32,
+                scene.resolution.height as f32,
+            ),
+        ),
+    );
+    painter.rect_filled(rect, 0.0, Color32::from_gray(38));
+    painter.rect_filled(board, 0.0, Color32::from_gray(10));
+    if let Some((texture, _)) = preview {
+        painter.image(
+            texture,
+            board,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+    painter.rect_stroke(
+        board,
+        0.0,
+        Stroke::new(1.0, Color32::from_gray(90)),
+        egui::StrokeKind::Outside,
+    );
+    paint_overlay(&painter.with_clip_rect(rect), origin, workspace, scene);
+
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(match workspace.editor.tool {
+            Tool::Hand => CursorIcon::Grab,
+            Tool::Zoom => CursorIcon::ZoomIn,
+            Tool::Selection | Tool::Direct => CursorIcon::Default,
+            _ => CursorIcon::Crosshair,
+        });
+    }
+    rect
+}
+
+fn paint_overlay(painter: &egui::Painter, origin: Pos2, workspace: &Workspace, scene: &Scene) {
+    let editor = &workspace.editor;
+    let view = editor.view;
+    let screen = |p: Pos| view.to_screen(origin, p);
+    let line = Stroke::new(1.5, ACCENT);
+
+    let mut shapes = Vec::new();
+    shapes_of(scene, &editor.selection, &mut shapes);
+    for id in &shapes {
+        let Some(item) = scene.find(*id) else {
+            continue;
+        };
+        let ItemKind::Shape { anchors, closed } = &item.kind else {
+            continue;
+        };
+        let points: Vec<Pos2> = flatten(anchors, *closed, 16)
+            .into_iter()
+            .map(screen)
+            .collect();
+        painter.add(egui::Shape::line(points, line));
+    }
+
+    let tool = editor.tool;
+    if matches!(
+        tool,
+        Tool::Direct | Tool::Pen | Tool::AddAnchor | Tool::DeleteAnchor | Tool::ConvertAnchor
+    ) {
+        for id in &shapes {
+            let Some(item) = scene.find(*id) else {
+                continue;
+            };
+            let ItemKind::Shape { anchors, .. } = &item.kind else {
+                continue;
+            };
+            for (index, anchor) in anchors.iter().enumerate() {
+                let selected = editor.anchors.contains(&(*id, index));
+                if selected {
+                    for handle in [anchor.handle_in, anchor.handle_out] {
+                        if (handle.x - anchor.position.x).hypot(handle.y - anchor.position.y) > 1e-3
+                        {
+                            painter.line_segment(
+                                [screen(anchor.position), screen(handle)],
+                                Stroke::new(1.0, ACCENT),
+                            );
+                            painter.circle(
+                                screen(handle),
+                                3.5,
+                                Color32::WHITE,
+                                Stroke::new(1.0, ACCENT),
+                            );
+                        }
+                    }
+                }
+                let square = Rect::from_center_size(screen(anchor.position), Vec2::splat(7.0));
+                painter.rect(
+                    square,
+                    0.0,
+                    if selected { ACCENT } else { Color32::WHITE },
+                    Stroke::new(1.0, ACCENT),
+                    egui::StrokeKind::Middle,
+                );
+            }
+        }
+    } else if let Some(bounds) = editor.selection_bounds(scene) {
+        paint_bounds(painter, origin, &view, &bounds);
+    }
+
+    if let Some((a, b)) = editor.marquee() {
+        let rect = Rect::from_two_pos(screen(a), screen(b));
+        painter.rect(
+            rect,
+            0.0,
+            Color32::from_rgba_unmultiplied(52, 140, 255, 30),
+            Stroke::new(1.0, ACCENT),
+            egui::StrokeKind::Middle,
+        );
+    }
+}
+
+fn paint_bounds(painter: &egui::Painter, origin: Pos2, view: &super::view::View, bounds: &Bounds) {
+    let a = view.to_screen(origin, bounds.min);
+    let b = view.to_screen(origin, bounds.max);
+    let rect = Rect::from_two_pos(a, b);
+    painter.rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(1.0, ACCENT),
+        egui::StrokeKind::Middle,
+    );
+    let (cx, cy) = (rect.center().x, rect.center().y);
+    for p in [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+        pos2(cx, rect.top()),
+        pos2(rect.right(), cy),
+        pos2(cx, rect.bottom()),
+        pos2(rect.left(), cy),
+    ] {
+        painter.rect(
+            Rect::from_center_size(p, Vec2::splat(7.0)),
+            0.0,
+            Color32::WHITE,
+            Stroke::new(1.0, ACCENT),
+            egui::StrokeKind::Middle,
+        );
+    }
+}
+
+fn solid(paint: Option<&Paint>) -> Option<[f32; 4]> {
+    match paint {
+        Some(Paint::Solid { color }) => Some(*color),
+        _ => None,
+    }
+}
+
+/// The panel of the look: fill, outline and opacity of the selection, or
+/// the colours of the next shapes when nothing is selected.
+pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, scene: &mut Scene) {
+    ui.label(egui::RichText::new("Apparence").semibold());
+    ui.add_space(4.0);
+    let editor = &mut workspace.editor;
+    let mut ids = Vec::new();
+    shapes_of(scene, &editor.selection, &mut ids);
+    let Some(first) = ids.first().copied() else {
+        ui.label(egui::RichText::new("Prochaines formes").weak());
+        style_editor(
+            ui,
+            &mut editor.style.fill,
+            &mut editor.style.stroke,
+            &mut editor.style.width,
+        );
+        return;
+    };
+    let Some(item) = scene.find(first) else {
+        return;
+    };
+    let mut fill = solid(item.appearance.active_state().fill.as_ref());
+    let mut stroke = solid(item.appearance.active_state().stroke.as_ref());
+    let mut width = item.appearance.stroke_style.width;
+    let (before_fill, before_stroke, before_width) = (fill, stroke, width);
+    style_editor(ui, &mut fill, &mut stroke, &mut width);
+    let mut opacity = item.opacity.get();
+    let before_opacity = opacity;
+    ui.horizontal(|ui| {
+        ui.label("Opacité");
+        ui.add(egui::Slider::new(&mut opacity, 0.0..=1.0));
+    });
+    for id in ids {
+        let Some(item) = scene.find_mut(id) else {
+            continue;
+        };
+        if fill != before_fill {
+            item.appearance.active_state_mut().fill = fill.map(|color| Paint::Solid { color });
+        }
+        if stroke != before_stroke {
+            item.appearance.active_state_mut().stroke = stroke.map(|color| Paint::Solid { color });
+        }
+        if width != before_width {
+            item.appearance.stroke_style.width = width;
+        }
+        if opacity != before_opacity {
+            item.opacity = Unit::new(opacity);
+        }
+    }
+    // The next shapes look like the one just edited.
+    editor.style.fill = fill.or(editor.style.fill);
+    editor.style.stroke = stroke.or(editor.style.stroke);
+}
+
+fn style_editor(
+    ui: &mut egui::Ui,
+    fill: &mut Option<[f32; 4]>,
+    stroke: &mut Option<[f32; 4]>,
+    width: &mut f32,
+) {
+    for (label, paint) in [("Fond", &mut *fill), ("Contour", &mut *stroke)] {
+        ui.horizontal(|ui| {
+            let mut on = paint.is_some();
+            if ui.checkbox(&mut on, label).changed() {
+                *paint = on.then_some([1.0, 1.0, 1.0, 1.0]);
+            }
+            if let Some(color) = paint {
+                let [r, g, b, a] = color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+                let mut shown = Color32::from_rgba_unmultiplied(r, g, b, a);
+                if egui::color_picker::color_edit_button_srgba(
+                    ui,
+                    &mut shown,
+                    egui::color_picker::Alpha::OnlyBlend,
+                )
+                .changed()
+                {
+                    *color = shown.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
+                }
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.label("Épaisseur");
+        ui.add(egui::DragValue::new(width).range(0.0..=400.0).speed(0.5));
+    });
+}

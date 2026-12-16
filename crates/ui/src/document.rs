@@ -23,8 +23,11 @@ const RELINK_DEPTH: usize = 8;
 #[derive(Clone, Debug)]
 pub struct Document {
     composition: Composition,
-    /// Vector scenes of the project, not yet part of the undo history.
+    /// Vector scenes of the project.
     scenes: Vec<Scene>,
+    /// Scenes as last saved or opened.
+    saved_scenes: Vec<Scene>,
+    scene_history: SceneHistory,
     path: Option<PathBuf>,
     /// Content as last saved or opened, to tell unsaved changes.
     saved: Composition,
@@ -38,6 +41,16 @@ pub struct Document {
 const UNDO_LIMIT: usize = 200;
 /// Edits closer than this in time form one step: a drag, a slider.
 const MERGE_WITHIN: Duration = Duration::from_millis(400);
+
+/// Undo steps of the vector scenes: one per gesture or command.
+#[derive(Clone, Debug, Default)]
+struct SceneHistory {
+    undo: Vec<Vec<Scene>>,
+    redo: Vec<Vec<Scene>>,
+    /// Whether a gesture is going on: its changes join the step that its
+    /// first change made.
+    open: bool,
+}
 
 /// Edits that can be undone and redone. Playback (which clip plays) is
 /// never part of them, and neither are the moves of controllers.
@@ -75,6 +88,8 @@ impl Document {
             history: History::new(&composition),
             composition,
             scenes: Vec::new(),
+            saved_scenes: Vec::new(),
+            scene_history: SceneHistory::default(),
             path: None,
             revision: 0,
         }
@@ -85,6 +100,7 @@ impl Document {
         let project = Project::load(path)?;
         let missing = project.missing_media();
         let mut document = Self::new(project.composition);
+        document.saved_scenes.clone_from(&project.scenes);
         document.scenes = project.scenes;
         document.path = Some(path.to_path_buf());
         Ok((document, missing))
@@ -114,6 +130,7 @@ impl Document {
         project.scenes = self.scenes.clone();
         project.save(&path)?;
         self.saved = self.composition.clone();
+        self.saved_scenes.clone_from(&self.scenes);
         self.path = Some(path);
         Ok(())
     }
@@ -124,9 +141,70 @@ impl Document {
     }
 
     /// Replaces the vector scenes and counts it as a change for the engine.
+    /// Not an undo step: it is for creating and loading.
     pub fn set_scenes(&mut self, scenes: Vec<Scene>) {
         self.scenes = scenes;
         self.revision += 1;
+    }
+
+    /// The vector scenes, for editing. Call [`Document::commit_scenes`]
+    /// with a copy taken before the edits.
+    pub fn scenes_mut(&mut self) -> &mut Vec<Scene> {
+        &mut self.scenes
+    }
+
+    /// Records the edits made to the scenes since `before`. While
+    /// `continuing` (a gesture is going on), the changes of the next frames
+    /// join the same undo step.
+    pub fn commit_scenes(&mut self, before: &[Scene], continuing: bool) {
+        if self.scenes != before {
+            self.revision += 1;
+            let history = &mut self.scene_history;
+            if !history.open {
+                history.undo.push(before.to_vec());
+                history.redo.clear();
+                if history.undo.len() > UNDO_LIMIT {
+                    history.undo.remove(0);
+                }
+            }
+            history.open = continuing;
+        } else if !continuing {
+            self.scene_history.open = false;
+        }
+    }
+
+    /// Whether a scene edit can be undone.
+    pub fn can_undo_scenes(&self) -> bool {
+        !self.scene_history.undo.is_empty()
+    }
+
+    /// Whether an undone scene edit can be redone.
+    pub fn can_redo_scenes(&self) -> bool {
+        !self.scene_history.redo.is_empty()
+    }
+
+    /// Goes back to before the last scene edit.
+    pub fn undo_scenes(&mut self) -> bool {
+        let Some(previous) = self.scene_history.undo.pop() else {
+            return false;
+        };
+        let current = std::mem::replace(&mut self.scenes, previous);
+        self.scene_history.redo.push(current);
+        self.scene_history.open = false;
+        self.revision += 1;
+        true
+    }
+
+    /// Makes again the last scene edit undone.
+    pub fn redo_scenes(&mut self) -> bool {
+        let Some(next) = self.scene_history.redo.pop() else {
+            return false;
+        };
+        let current = std::mem::replace(&mut self.scenes, next);
+        self.scene_history.undo.push(current);
+        self.scene_history.open = false;
+        self.revision += 1;
+        true
     }
 
     /// The composition.
@@ -232,7 +310,7 @@ impl Document {
 
     /// Whether the content differs from the saved file.
     pub fn is_dirty(&self) -> bool {
-        !self.composition.same_content(&self.saved)
+        !self.composition.same_content(&self.saved) || self.scenes != self.saved_scenes
     }
 
     /// Current file, if the project was saved or opened.
@@ -571,5 +649,67 @@ mod tests {
         let (reopened, _) = Document::open(&path).unwrap();
         assert_eq!(reopened.scenes().len(), 1);
         assert_eq!(reopened.scenes()[0].name, "Façade");
+    }
+
+    fn scene_named(name: &str) -> Scene {
+        Scene::new(name)
+    }
+
+    #[test]
+    fn one_gesture_is_one_undo_step() {
+        let mut document = Document::default();
+        document.set_scenes(vec![scene_named("a")]);
+        let start = document.scenes().to_vec();
+        for name in ["b", "c", "d"] {
+            let before = document.scenes().to_vec();
+            document.scenes_mut()[0].name = name.into();
+            document.commit_scenes(&before, true);
+        }
+        let now = document.scenes().to_vec();
+        document.commit_scenes(&now, false);
+        assert_eq!(document.scenes()[0].name, "d");
+        assert!(document.undo_scenes());
+        assert_eq!(
+            document.scenes(),
+            start.as_slice(),
+            "the whole drag is undone at once"
+        );
+        assert!(!document.undo_scenes());
+        assert!(document.redo_scenes());
+        assert_eq!(document.scenes()[0].name, "d");
+    }
+
+    #[test]
+    fn separate_commands_are_separate_steps_and_a_new_edit_clears_redo() {
+        let mut document = Document::default();
+        document.set_scenes(vec![scene_named("a")]);
+        for name in ["b", "c"] {
+            let before = document.scenes().to_vec();
+            document.scenes_mut()[0].name = name.into();
+            document.commit_scenes(&before, false);
+        }
+        assert!(document.undo_scenes());
+        assert_eq!(document.scenes()[0].name, "b");
+        assert!(document.can_redo_scenes());
+        let before = document.scenes().to_vec();
+        document.scenes_mut()[0].name = "e".into();
+        document.commit_scenes(&before, false);
+        assert!(!document.can_redo_scenes());
+        assert!(document.undo_scenes() && document.undo_scenes());
+        assert_eq!(document.scenes()[0].name, "a");
+    }
+
+    #[test]
+    fn scene_edits_make_the_document_dirty_until_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut document = Document::default();
+        document.set_scenes(vec![scene_named("a")]);
+        assert!(document.is_dirty());
+        document.save_as(&dir.path().join("p.prism")).unwrap();
+        assert!(!document.is_dirty());
+        let before = document.scenes().to_vec();
+        document.scenes_mut()[0].name = "b".into();
+        document.commit_scenes(&before, false);
+        assert!(document.is_dirty());
     }
 }

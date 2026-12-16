@@ -1,0 +1,188 @@
+//! The vector editor driven through the whole control panel, frame by
+//! frame, with simulated keys and pointer.
+
+#![allow(clippy::unwrap_used)]
+
+use egui::{Event, Key, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
+use prism_engine::{Command, EngineStatus};
+use prism_ui::{Action, ControlPanel, Document, FrameInfo};
+
+fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    prism_ui::apply_theme(&ctx);
+    ctx
+}
+
+fn frame(ctx: &egui::Context, panel: &mut ControlPanel, events: Vec<Event>) -> Vec<Action> {
+    let status = EngineStatus::default();
+    let info = FrameInfo {
+        status: &status,
+        preview: None,
+        generator_previews: None,
+        slot_preview: None,
+        screens: &[],
+        output_screens: &[],
+        audio: Default::default(),
+        midi: Default::default(),
+    };
+    let raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))),
+        events,
+        ..RawInput::default()
+    };
+    let mut actions = Vec::new();
+    let mut output = ctx.run_ui(raw, |ui| actions.extend(panel.ui(ui, &info)));
+    output.textures_delta.clear();
+    actions
+}
+
+fn press(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+fn moved(x: f32, y: f32) -> Event {
+    Event::PointerMoved(pos2(x, y))
+}
+
+fn button(x: f32, y: f32, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos: pos2(x, y),
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// A panel in vector mode, past its first frames.
+fn start() -> (egui::Context, ControlPanel) {
+    let ctx = context();
+    let mut panel = ControlPanel::new(Document::default(), Vec::new()).with_vector_mode(true);
+    for _ in 0..3 {
+        frame(&ctx, &mut panel, Vec::new());
+    }
+    (ctx, panel)
+}
+
+/// Presses at `from`, moves in steps to `to` and releases.
+fn drag(ctx: &egui::Context, panel: &mut ControlPanel, from: (f32, f32), to: (f32, f32)) {
+    frame(ctx, panel, vec![moved(from.0, from.1)]);
+    frame(ctx, panel, vec![button(from.0, from.1, true)]);
+    for step in 1..=5 {
+        let t = step as f32 / 5.0;
+        let (x, y) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+        frame(ctx, panel, vec![moved(x, y)]);
+    }
+    frame(ctx, panel, vec![button(to.0, to.1, false)]);
+    frame(ctx, panel, Vec::new());
+}
+
+#[test]
+fn vector_mode_creates_a_scene_and_asks_the_engine_to_show_it() {
+    let ctx = context();
+    let mut panel = ControlPanel::new(Document::default(), Vec::new()).with_vector_mode(true);
+    assert!(panel.document().scenes().is_empty());
+    let actions = frame(&ctx, &mut panel, Vec::new());
+    assert_eq!(panel.document().scenes().len(), 1);
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::Engine(Command::ShowScene(Some(0))))),
+        "{} actions",
+        actions.len()
+    );
+    // Only once.
+    let again = frame(&ctx, &mut panel, Vec::new());
+    assert!(
+        !again
+            .iter()
+            .any(|a| matches!(a, Action::Engine(Command::ShowScene(_))))
+    );
+}
+
+#[test]
+fn the_rectangle_tool_draws_and_undo_and_redo_follow() {
+    let (ctx, mut panel) = start();
+    frame(&ctx, &mut panel, vec![press(Key::M, Modifiers::NONE)]);
+    drag(&ctx, &mut panel, (450.0, 350.0), (650.0, 500.0));
+    assert_eq!(
+        panel.document().scenes()[0].items().len(),
+        1,
+        "one rectangle"
+    );
+    assert!(panel.document().is_dirty());
+
+    frame(&ctx, &mut panel, vec![press(Key::Z, Modifiers::COMMAND)]);
+    assert_eq!(
+        panel.document().scenes()[0].items().len(),
+        0,
+        "the whole drag is one step"
+    );
+    frame(
+        &ctx,
+        &mut panel,
+        vec![press(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)],
+    );
+    assert_eq!(panel.document().scenes()[0].items().len(), 1);
+}
+
+#[test]
+fn the_selection_tool_moves_a_shape_and_delete_removes_it() {
+    let (ctx, mut panel) = start();
+    frame(&ctx, &mut panel, vec![press(Key::M, Modifiers::NONE)]);
+    drag(&ctx, &mut panel, (450.0, 350.0), (650.0, 500.0));
+    let first = panel.document().scenes()[0].items()[0].id;
+    let before = panel.document().scenes()[0].bounds_of(first).unwrap();
+
+    frame(&ctx, &mut panel, vec![press(Key::V, Modifiers::NONE)]);
+    drag(&ctx, &mut panel, (550.0, 420.0), (600.0, 450.0));
+    let after = panel.document().scenes()[0].bounds_of(first).unwrap();
+    assert!(
+        after.min.x > before.min.x && after.min.y > before.min.y,
+        "{before:?} {after:?}"
+    );
+
+    frame(&ctx, &mut panel, vec![press(Key::Delete, Modifiers::NONE)]);
+    assert!(panel.document().scenes()[0].items().is_empty());
+}
+
+#[test]
+fn tool_keys_do_not_trigger_the_old_grid_shortcuts() {
+    let (ctx, mut panel) = start();
+    for key in [Key::T, Key::R, Key::F, Key::Num1, Key::Space] {
+        let actions = frame(&ctx, &mut panel, vec![press(key, Modifiers::NONE)]);
+        assert!(
+            !actions.iter().any(|a| matches!(
+                a,
+                Action::Engine(Command::Tap { .. } | Command::Resync { .. })
+            )),
+            "{key:?}"
+        );
+    }
+}
+
+#[test]
+fn the_grid_can_be_shown_again_and_the_engine_follows() {
+    let (ctx, mut panel) = start();
+    panel.set_vector_mode(false);
+    let actions = frame(&ctx, &mut panel, Vec::new());
+    assert!(!panel.vector_mode());
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::Engine(Command::ShowScene(None)))),
+        "the engine goes back to the composition"
+    );
+    panel.set_vector_mode(true);
+    let actions = frame(&ctx, &mut panel, Vec::new());
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::Engine(Command::ShowScene(Some(0)))))
+    );
+}

@@ -38,8 +38,8 @@ pub struct Scene {
     pub effects: Vec<Effect>,
     /// Duration of the fade when this scene is recalled, in milliseconds.
     pub transition_ms: u32,
-    items: Vec<Item>,
-    next_id: u32,
+    pub(super) items: Vec<Item>,
+    pub(super) next_id: u32,
 }
 
 /// Unchecked form read from a file, validated by `TryFrom`.
@@ -142,7 +142,11 @@ fn find_in_mut(items: &mut [Item], id: ItemId) -> Option<&mut Item> {
 
 /// Parent of `id`: `Some(None)` at the root, `Some(Some(group))` inside a
 /// group, `None` when the item does not exist.
-fn parent_in(items: &[Item], id: ItemId, parent: Option<ItemId>) -> Option<Option<ItemId>> {
+pub(super) fn parent_in(
+    items: &[Item],
+    id: ItemId,
+    parent: Option<ItemId>,
+) -> Option<Option<ItemId>> {
     for item in items {
         if item.id == id {
             return Some(parent);
@@ -240,14 +244,17 @@ impl Scene {
         find_in_mut(&mut self.items, id)
     }
 
-    fn fresh_id(&mut self) -> ItemId {
+    pub(super) fn fresh_id(&mut self) -> ItemId {
         let id = ItemId(self.next_id);
         self.next_id += 1;
         id
     }
 
     /// The list holding the members of `parent` (the top level for `None`).
-    fn list_mut(&mut self, parent: Option<ItemId>) -> Result<&mut Vec<Item>, VectorError> {
+    pub(super) fn list_mut(
+        &mut self,
+        parent: Option<ItemId>,
+    ) -> Result<&mut Vec<Item>, VectorError> {
         match parent {
             None => Ok(&mut self.items),
             Some(id) => match self.find_mut(id) {

@@ -118,7 +118,9 @@ fn main() -> ExitCode {
         midi_disabled_seen: Vec::new(),
         midi_feedback_seen: true,
         output_screen: options.output_screen,
-        panel: ControlPanel::new(document, missing).with_preferences(preferences, preferences_path),
+        panel: ControlPanel::new(document, missing)
+            .with_vector_mode(true)
+            .with_preferences(preferences, preferences_path),
         running: None,
         splash: None,
         error: None,
@@ -526,9 +528,7 @@ impl Running {
         let control = ControlWindow::new(&gpu, window, surface)?;
         let document = panel.document();
         let engine = Engine::start(Arc::clone(&gpu), document.composition().clone())?;
-        // The first vector scene of the project shows in place of the grid.
         engine.set_scenes(document.scenes().to_vec());
-        engine.show_scene((!document.scenes().is_empty()).then_some(0));
         let mut running = Self {
             engine,
             gpu,

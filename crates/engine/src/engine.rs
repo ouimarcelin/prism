@@ -353,7 +353,10 @@ pub struct EngineState {
     composition: Composition,
     /// Vector scenes of the project.
     scenes: Vec<Scene>,
-    /// Scene drawn in place of the composition.
+    /// Scene the interface asked for, which may not exist (yet).
+    wanted: Option<usize>,
+    /// Scene drawn in place of the composition: the wanted one when it
+    /// exists.
     shown: Option<usize>,
     vector: VectorRenderer,
     layers: Vec<LayerRuntime>,
@@ -417,6 +420,7 @@ impl EngineState {
             gpu,
             composition: Composition::default(),
             scenes: Vec::new(),
+            wanted: None,
             shown: None,
             vector: VectorRenderer::new(&gpu_for_vector),
             layers: Vec::new(),
@@ -489,12 +493,13 @@ impl EngineState {
     /// exists.
     pub fn set_scenes(&mut self, scenes: Vec<Scene>) {
         self.scenes = scenes;
-        self.show_scene(self.shown);
+        self.show_scene(self.wanted);
     }
 
     /// Shows the scene at `index` from the next frame, or the composition
     /// again for `None`. An index past the last scene counts as `None`.
     pub fn show_scene(&mut self, index: Option<usize>) {
+        self.wanted = index;
         self.shown = index.filter(|&i| i < self.scenes.len());
         self.follow_resolution();
     }

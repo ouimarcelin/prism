@@ -215,6 +215,14 @@ pub struct ControlPanel {
     pub(crate) learn: Learn,
     controls: Controls,
     pub(crate) stage: crate::stage::StageEditor,
+    /// Whether the window shows the vector editor in place of the grid.
+    pub(crate) vector_mode: bool,
+    /// The vector editor: tool, view and selection.
+    pub(crate) workspace: crate::vector::workspace::Workspace,
+    /// Scene being edited.
+    pub(crate) scene_index: usize,
+    /// What the engine was last asked to show.
+    pub(crate) shown_asked: Option<Option<usize>>,
     /// Starts of the MIDI clock already seen.
     clock_starts: u64,
     /// Timecode received at the last look, in seconds, while it runs.
@@ -257,6 +265,10 @@ impl ControlPanel {
             learn: Learn::default(),
             controls: Controls::default(),
             stage: crate::stage::StageEditor::default(),
+            vector_mode: false,
+            workspace: crate::vector::workspace::Workspace::new(),
+            scene_index: 0,
+            shown_asked: Some(None),
             clock_starts: 0,
             timecode_seconds: None,
             timecode_seen: None,
@@ -533,11 +545,16 @@ impl ControlPanel {
             .frame(theme::bar_frame(&style))
             .resizable(false)
             .show(ui, |ui| self.transport(ui, frame.status, &frame.audio));
-        self.panes(ui, frame);
+        if self.vector_mode {
+            self.vector_panes(ui, frame);
+        } else {
+            self.panes(ui, frame);
+        }
+        self.follow_scene_shown();
         self.dialogs(ui.ctx());
         self.generator_browser(ui.ctx(), frame.generator_previews);
         // The engine draws the selected cell apart for the preview monitor.
-        if self.selected != self.preview_asked {
+        if !self.vector_mode && self.selected != self.preview_asked {
             self.preview_asked = self.selected;
             self.actions
                 .push(Action::Engine(Command::PreviewSlot(self.selected)));
@@ -610,6 +627,10 @@ impl ControlPanel {
         }
 
         if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self.vector_mode {
+            self.vector_undo_keys(ctx);
             return;
         }
         self.undo_keys(ctx);
@@ -866,6 +887,22 @@ impl ControlPanel {
                 {
                     self.preferences.ndi_output = ndi;
                     self.save_preferences();
+                }
+            });
+            settings_menu("Affichage").ui(ui, |ui| {
+                if ui
+                    .selectable_label(self.vector_mode, "Éditeur vectoriel")
+                    .clicked()
+                {
+                    self.vector_mode = true;
+                    ui.close();
+                }
+                if ui
+                    .selectable_label(!self.vector_mode, "Grille de clips (ancienne)")
+                    .clicked()
+                {
+                    self.vector_mode = false;
+                    ui.close();
                 }
             });
             settings_menu("Contrôle").ui(ui, |ui| self.control_menu(ui, &frame.midi));

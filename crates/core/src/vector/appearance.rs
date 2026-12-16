@@ -200,6 +200,11 @@ impl Appearance {
         &self.states[self.active]
     }
 
+    /// The state showing, for editing.
+    pub fn active_state_mut(&mut self) -> &mut State {
+        &mut self.states[self.active]
+    }
+
     /// Shows the state at `index`.
     ///
     /// # Errors
