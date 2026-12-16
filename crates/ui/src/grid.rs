@@ -15,8 +15,11 @@ use crate::slider::Slider;
 use crate::theme::{self, Emphasis};
 
 const HEADER_WIDTH: f32 = 210.0;
-const CELL_SIZE: Vec2 = Vec2::new(116.0, 64.0);
+const CELL_SIZE: Vec2 = Vec2::new(116.0, 54.0);
 /// Width of the bar marking the layers of a group, in points.
+/// Width of the crossfader side and blend mode menus of a layer, in points.
+const SIDE_WIDTH: f32 = 34.0;
+const BLEND_WIDTH: f32 = 86.0;
 const GROUP_BAR: f32 = 3.0;
 /// Indent of the headers of the layers of a group, in points.
 const GROUP_INDENT: f32 = 14.0;
@@ -455,8 +458,6 @@ impl ControlPanel {
                     ui.label(RichText::new("⚠").color(theme::palette(ui).danger_text))
                         .on_hover_text(message.as_str());
                 }
-            });
-            ui.horizontal(|ui| {
                 let bypass = ui
                     .toggle_value(&mut entry.bypass, "B")
                     .on_hover_text("Bypass : couche masquée");
@@ -465,8 +466,29 @@ impl ControlPanel {
                     .toggle_value(&mut entry.solo, "S")
                     .on_hover_text("Solo : seules les couches en solo sont visibles");
                 covers.push((solo.rect, ControlTarget::LayerSolo { layer }));
+            });
+            // The opacity, the side of the crossfader and the blend mode
+            // share one line.
+            ui.horizontal(|ui| {
+                let spacing = ui.spacing().item_spacing.x;
+                let slider_width =
+                    (ui.available_width() - SIDE_WIDTH - BLEND_WIDTH - 2.0 * spacing).max(30.0);
+                let mut opacity = entry.opacity.get();
+                let slider = ui
+                    .scope(|ui| {
+                        ui.spacing_mut().slider_width = slider_width;
+                        ui.add(
+                            Slider::new(&mut opacity, 0.0..=1.0)
+                                .show_value(false)
+                                .quarters(),
+                        )
+                    })
+                    .inner
+                    .on_hover_text(format!("Opacité {:.0} %", opacity * 100.0));
+                covers.push((slider.rect, ControlTarget::LayerOpacity { layer }));
+                entry.opacity = Unit::new(opacity);
                 egui::ComboBox::from_id_salt(("side", layer))
-                    .width(34.0)
+                    .width(SIDE_WIDTH)
                     .selected_text(labels::side(entry.crossfader_side))
                     .show_ui(ui, |ui| {
                         for side in [None, Some(CrossfaderSide::A), Some(CrossfaderSide::B)] {
@@ -480,7 +502,7 @@ impl ControlPanel {
                     .response
                     .on_hover_text("Côté du crossfader");
                 egui::ComboBox::from_id_salt(("blend", layer))
-                    .width(86.0)
+                    .width(BLEND_WIDTH)
                     .selected_text(labels::blend(entry.blend_mode))
                     .show_ui(ui, |ui| {
                         for mode in prism_core::BlendMode::ALL {
@@ -490,16 +512,6 @@ impl ControlPanel {
                     .response
                     .on_hover_text("Mode de fusion");
             });
-            let mut opacity = entry.opacity.get();
-            let slider = ui
-                .add(
-                    Slider::new(&mut opacity, 0.0..=1.0)
-                        .show_value(false)
-                        .quarters(),
-                )
-                .on_hover_text(format!("Opacité {:.0} %", opacity * 100.0));
-            covers.push((slider.rect, ControlTarget::LayerOpacity { layer }));
-            entry.opacity = Unit::new(opacity);
             for (rect, target) in covers.drain(..) {
                 self.learn.cover(ui, rect, target);
             }

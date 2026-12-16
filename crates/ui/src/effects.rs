@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use egui::RichText;
 use prism_core::{
     Animation, Band, ControlTarget, DASHBOARD_SIZE, Effect, EffectOwner, MIN_PERIOD, Period, Shape,
-    Slot, Unit,
+    Slot,
 };
 use prism_fx::{
     CATALOG, COMMON_PARAMS, EffectInfo, ISF_KIND, ParamInfo, find, find_generator, shader_of,
@@ -447,7 +447,7 @@ fn param_grid(
         });
 }
 
-/// Links a setting to a slider of the dashboard (with `dashboard`) or to a
+/// Links a setting to a macro (with `dashboard`) or to a
 /// band of the sound, or unlinks it.
 fn link_menu(ui: &mut egui::Ui, param: &ParamInfo, effect: &mut Effect, dashboard: bool) {
     let before = match (effect.audio.get(param.id), effect.links.get(param.id)) {
@@ -458,11 +458,11 @@ fn link_menu(ui: &mut egui::Ui, param: &ParamInfo, effect: &mut Effect, dashboar
     let mut link = before;
     let text = match link {
         Link::None => "—".to_owned(),
-        Link::Slider(index) => format!("C{}", index + 1),
+        Link::Slider(index) => format!("M{}", index + 1),
         Link::Band(band) => band_short_label(band).to_owned(),
     };
     let hover = if dashboard {
-        "Suivre un curseur du tableau de bord du clip ou une bande du son (menu Audio), sur toute la plage du réglage"
+        "Suivre une macro du clip ou une bande du son (menu Audio), sur toute la plage du réglage"
     } else {
         "Suivre une bande du son (menu Audio), sur toute la plage du réglage"
     };
@@ -477,7 +477,7 @@ fn link_menu(ui: &mut egui::Ui, param: &ParamInfo, effect: &mut Effect, dashboar
                     ui.selectable_value(
                         &mut link,
                         Link::Slider(index),
-                        format!("Curseur {}", index + 1),
+                        crate::macros::macro_label(index),
                     );
                 }
             }
@@ -550,44 +550,6 @@ fn band_short_label(band: Band) -> &'static str {
         Band::Mid => "Méd.",
         Band::High => "Aigus",
     }
-}
-
-/// A collapsible section with the sliders of a clip's dashboard.
-pub(crate) fn dashboard_section(
-    ui: &mut egui::Ui,
-    slot: Slot,
-    dashboard: &mut [Unit; DASHBOARD_SIZE],
-    learn: &mut Learn,
-) {
-    egui::CollapsingHeader::new(RichText::new("Tableau de bord").semibold())
-        .id_salt(("dashboard", slot))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new("Huit curseurs que les réglages d'effet peuvent suivre (menu « — » à côté d'un réglage).")
-                    .weak()
-                    .small(),
-            );
-            egui::Grid::new("dashboard")
-                .num_columns(2)
-                .spacing([12.0, 4.0])
-                .show(ui, |ui| {
-                    for (index, slider) in dashboard.iter_mut().enumerate() {
-                        ui.label(format!("Curseur {}", index + 1));
-                        let mut value = slider.get();
-                        let response = ui.add(Slider::new(&mut value, 0.0..=1.0).quarters());
-                        *slider = Unit::new(value);
-                        learn.cover(
-                            ui,
-                            response.rect,
-                            ControlTarget::Dashboard {
-                                slot,
-                                slider: index,
-                            },
-                        );
-                        ui.end_row();
-                    }
-                });
-        });
 }
 
 /// Name of an animation shape in the interface.

@@ -11,6 +11,7 @@
 //! Every egui context that draws the interface must first receive
 //! [`apply_theme`]: it loads the fonts the interface uses.
 
+mod arrangement;
 mod bank;
 mod browser;
 mod crossfade;
@@ -20,9 +21,11 @@ mod effects;
 mod grid;
 mod inspector;
 mod keyframes;
+mod knob;
 mod labels;
 mod learn;
 mod lighting;
+mod macros;
 mod nodal;
 mod objects3d;
 mod panel;

@@ -7,6 +7,7 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 
 ### Ajouté
 
+- Nouvelle disposition de la fenêtre (ADR 0052) : bandeau de macros en haut (les huit curseurs du tableau de bord du clip sélectionné, en potards : glisser, Alt pour affiner, double-clic pour zéro, apprentissage MIDI) ; sortie, calque, générateurs et effets au milieu ; calques et paramètres en bas. La banque devient deux volets ; les réglages et les effets de la sélection sont empilés dans « Paramètre ». Les tailles de volets enregistrées repartent des valeurs par défaut. Recherche et famille tiennent sur une ligne, les aperçus s'adaptent à la largeur du volet, les potards se répartissent sur toute la largeur du bandeau, et l'en-tête de couche tient sur deux lignes (cases de clips moins hautes).
 - Objets 3D (ADR 0051) : chaque écran a un projecteur virtuel (position, visée, champ, décentrement) et des objets (cube, plan ou fichier OBJ) couverts par la composition selon leurs coordonnées de texture, dessinés avec profondeur par-dessus les découpes.
 - Éditeur nodal (ADR 0050) : un clip « patch » est un graphe de générateurs, d'effets et de mélanges câblés jusqu'à une sortie ; onglet « Nodal », bouton « Patch… » d'une case vide.
 - Timeline à points clés (ADR 0049) : onglet « Timeline » ; chaque réglage du clip sélectionné et de sa couche peut devenir une piste de points clés (courbes linéaire, douce, entrée ou sortie lente, palier), en boucle ou une fois, au tempo ou en secondes.

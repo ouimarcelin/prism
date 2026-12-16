@@ -30,11 +30,12 @@ fn grip(harness: &Harness<'_>, name: &str) -> Pos2 {
 /// Middle of the row of a layer, by its name, in the clip column.
 fn row_point(harness: &Harness<'_>, name: &str, height: f32) -> Pos2 {
     let rect = harness.get_by_label(name).rect();
-    // The name is on the first of three lines of a 64-point row.
-    Pos2::new(rect.left() + 200.0, rect.top() - 4.0 + 64.0 * height)
+    // The name is on the first of two lines of a 54-point row.
+    Pos2::new(rect.left() + 200.0, rect.top() - 4.0 + 54.0 * height)
 }
 
-/// The control panel of `panel`, themed, in a window of 1440 × 900.
+/// The control panel of `panel`, themed, in a window of 1440 × 1300: the layers are in the lower half, and
+/// four layers must show whole.
 fn harness<'a>(panel: &'a mut ControlPanel, status: &'a EngineStatus) -> Harness<'a> {
     harness_with(panel, status, false)
 }
@@ -48,7 +49,7 @@ fn harness_with<'a>(
 ) -> Harness<'a> {
     let mut themed = false;
     let mut harness = Harness::builder()
-        .with_size(Vec2::new(1440.0, 900.0))
+        .with_size(Vec2::new(1440.0, 1300.0))
         .with_pixels_per_point(2.0)
         // Frames close enough for a double click.
         .with_step_dt(0.05)
@@ -175,26 +176,29 @@ fn the_lines_between_panes_follow_the_pointer() {
         let mut panel = ControlPanel::new(Document::new(Composition::default()), Vec::new());
         let mut harness = harness_with(&mut panel, &status, twice);
 
-        // Between the settings and the effects: the effects pane starts
-        // 16 points (its margin) right of the line.
-        let before = harness.get_by_label("Effets de la sélection").rect();
-        let line = Pos2::new(before.left() - 16.0, before.top() + 40.0);
+        // Between the layer and the right column: the generators pane
+        // starts 8 points (its margin) right of the line.
+        let before = harness.get_by_label("Générateur").rect();
+        let line = Pos2::new(before.left() - 8.0, before.top() + 40.0);
         quick_drag(&mut harness, line, Vec2::new(-50.0, 0.0));
-        let after = harness.get_by_label("Effets de la sélection").rect().left();
+        let after = harness.get_by_label("Générateur").rect().left();
         assert!(
             (before.left() - after - 50.0).abs() < 2.0,
             "two passes: {twice}, column {} → {after}",
             before.left()
         );
+        // The parameters follow: the line runs through both rows.
+        let parameter = harness.get_by_label("Paramètre").rect().left();
+        assert!((parameter - after).abs() < 2.0, "{parameter} / {after}");
 
-        // Under the layers: the program monitor starts 8 points under it.
-        let before = harness.get_by_label("Programme").rect();
-        let line = Pos2::new(before.left() + 40.0, before.top() - 8.0);
+        // Under the macros: the generators pane starts 8 points under it.
+        let before = harness.get_by_label("Générateur").rect();
+        let line = Pos2::new(before.left() - 200.0, before.top() - 8.0);
         quick_drag(&mut harness, line, Vec2::new(0.0, 40.0));
-        let after = harness.get_by_label("Programme").rect().top();
+        let after = harness.get_by_label("Générateur").rect().top();
         assert!(
             (after - before.top() - 40.0).abs() < 2.0,
-            "two passes: {twice}, layers {} → {after}",
+            "two passes: {twice}, macros {} → {after}",
             before.top()
         );
     }
@@ -221,8 +225,6 @@ fn effects_and_generators_come_from_the_bank_by_drag_and_drop() {
     let to = harness.get_by_label("Aplat").rect().center();
     drag(&mut harness, from, to);
     // A generator onto an empty cell of the same layer, next to it.
-    harness.get_by_label("Générateurs").click();
-    harness.run_steps(2);
     let from = harness.get_by_label("Dégradé").rect().center();
     drag(&mut harness, from, to + Vec2::new(172.0, 0.0));
     drop(harness);
@@ -303,7 +305,8 @@ fn a_patch_is_made_and_edited_in_the_node_editor() {
     harness.run_steps(3);
     // The editor shows its two nodes.
     harness.get_by_label("Sortie du patch");
-    harness.get_by_label("Plasma");
+    // (and the bank lists the generator of the same name.)
+    assert!(harness.query_all_by_label("Plasma").count() >= 2);
     drop(harness);
     let selected = panel.document().composition().layers().last().unwrap().id();
     let cell = prism_core::Slot::new(selected, slot.column);
@@ -314,4 +317,53 @@ fn a_patch_is_made_and_edited_in_the_node_editor() {
         .and_then(|clip| clip.source.patch())
         .unwrap();
     assert_eq!(patch.nodes.len(), 2);
+}
+
+#[test]
+fn a_macro_knob_dragged_up_raises_the_dashboard_of_the_selected_clip() {
+    let status = EngineStatus::default();
+    let mut composition = Composition::default();
+    let slot = prism_core::Slot::new(composition.layers()[0].id(), composition.columns()[0].id());
+    composition
+        .set_clip(
+            slot,
+            Some(prism_core::Clip::from_generator("Aplat", "solid")),
+        )
+        .unwrap();
+    let mut panel = ControlPanel::new(Document::new(composition), Vec::new());
+    panel.select(Some(slot));
+    let mut harness = harness(&mut panel, &status);
+
+    let knob = harness
+        .get_by_role_and_label(egui::accesskit::Role::Slider, "3")
+        .rect()
+        .center();
+    // 30 points up out of 150: a fifth of the range.
+    quick_drag(&mut harness, knob, Vec2::new(0.0, -30.0));
+    drop(harness);
+
+    let dashboard = panel.document().composition().clip(slot).unwrap().dashboard;
+    assert!(
+        (dashboard[2].get() - 0.2).abs() < 0.02,
+        "{:?}",
+        dashboard[2]
+    );
+    assert_eq!(dashboard[0].get(), 0.0);
+    assert_eq!(dashboard[3].get(), 0.0);
+}
+
+#[test]
+fn the_macro_knobs_do_nothing_without_a_clip() {
+    let status = EngineStatus::default();
+    let mut panel = ControlPanel::new(Document::new(Composition::default()), Vec::new());
+    let mut harness = harness(&mut panel, &status);
+
+    let knob = harness
+        .get_by_role_and_label(egui::accesskit::Role::Slider, "3")
+        .rect()
+        .center();
+    quick_drag(&mut harness, knob, Vec2::new(0.0, -60.0));
+    drop(harness);
+
+    assert_eq!(panel.document().revision(), 0);
 }

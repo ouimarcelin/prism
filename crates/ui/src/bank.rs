@@ -8,10 +8,25 @@ use prism_engine::{effect_preview_rect, preview_rect};
 use prism_fx::{CATALOG, EFFECT_CATEGORIES, EffectInfo, GENERATOR_CATEGORIES, GENERATORS};
 
 use crate::panel::ControlPanel;
-use crate::theme;
+use crate::theme::{self, Emphasis};
 
-/// Size of a preview in the bank.
-const TILE: Vec2 = Vec2::new(112.0, 63.0);
+/// Narrowest preview in the bank, in points; wider panes get more columns
+/// or wider previews.
+const TILE_MIN: f32 = 112.0;
+/// Space between previews, in points.
+const TILE_GAP: f32 = 8.0;
+
+/// Size of a preview in a pane `width` wide: as many columns as fit
+/// [`TILE_MIN`], sharing the width, in 16:9.
+fn tile_size(width: f32) -> Vec2 {
+    // Room for the scroll bar, and for rounding.
+    let width = (width - 8.0).max(TILE_MIN);
+    let columns = ((width + TILE_GAP) / (TILE_MIN + TILE_GAP))
+        .floor()
+        .max(1.0);
+    let tile = (width - TILE_GAP * (columns - 1.0)) / columns;
+    Vec2::new(tile, (tile * 9.0 / 16.0).round())
+}
 
 /// An effect or a generator of the bank, while dragged.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,12 +35,64 @@ pub(crate) struct BankItem {
     pub(crate) generator: bool,
 }
 
-/// What the bank shows.
+/// What a pane of the bank lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BankKind {
+    Effects,
+    Generators,
+}
+
+impl BankKind {
+    /// Families of the kind, with the kinds each holds.
+    fn families(self) -> &'static [(&'static str, &'static [&'static str])] {
+        match self {
+            Self::Effects => EFFECT_CATEGORIES,
+            Self::Generators => GENERATOR_CATEGORIES,
+        }
+    }
+
+    /// Everything of the kind.
+    fn list(self) -> &'static [EffectInfo] {
+        match self {
+            Self::Effects => CATALOG,
+            Self::Generators => GENERATORS,
+        }
+    }
+
+    /// Title of the pane.
+    fn title(self) -> &'static str {
+        match self {
+            Self::Effects => "Effet",
+            Self::Generators => "Générateur",
+        }
+    }
+}
+
+/// What a pane of the bank shows: a family, a search.
 #[derive(Default)]
 pub(crate) struct BankState {
-    generators: bool,
     family: Option<usize>,
     search: String,
+}
+
+/// The items of `kind` that match the family and the search of `state`.
+fn filtered(kind: BankKind, state: &BankState) -> Vec<BankItem> {
+    let search = state.search.trim().to_lowercase();
+    kind.list()
+        .iter()
+        .filter(|info| {
+            state.family.is_none_or(|family| {
+                kind.families()
+                    .get(family)
+                    .is_some_and(|(_, kinds)| kinds.contains(&info.kind))
+            })
+        })
+        .filter(|info| search.is_empty() || info.label.to_lowercase().contains(&search))
+        .map(|info| BankItem {
+            info,
+            generator: kind == BankKind::Generators,
+        })
+        .collect()
 }
 
 /// The kind of effect of the bank dropped on `rect` this frame, if any;
@@ -96,87 +163,64 @@ fn paint_preview(ui: &egui::Ui, previews: Option<egui::TextureId>, item: BankIte
 }
 
 impl ControlPanel {
-    /// The bank: effects or generators, by family.
-    pub(crate) fn bank_panel(&mut self, ui: &mut egui::Ui, previews: Option<egui::TextureId>) {
+    /// The pane of generators: families, a search, a moving preview of each.
+    pub(crate) fn generator_bank(&mut self, ui: &mut egui::Ui, previews: Option<egui::TextureId>) {
+        self.bank_pane(ui, BankKind::Generators, previews);
+    }
+
+    /// The pane of effects: families, a search, a moving preview of each.
+    pub(crate) fn effect_bank(&mut self, ui: &mut egui::Ui, previews: Option<egui::TextureId>) {
+        self.bank_pane(ui, BankKind::Effects, previews);
+    }
+
+    fn bank_pane(&mut self, ui: &mut egui::Ui, kind: BankKind, previews: Option<egui::TextureId>) {
         let palette = theme::palette(ui);
         let mut picked = None;
-        let state = &mut self.bank;
-        ui.horizontal(|ui| {
-            if ui.selectable_label(!state.generators, "Effets").clicked() && state.generators {
-                state.generators = false;
-                state.family = None;
-            }
-            if ui
-                .selectable_label(state.generators, "Générateurs")
-                .clicked()
-                && !state.generators
-            {
-                state.generators = true;
-                state.family = None;
-            }
-        });
-        ui.add(
-            egui::TextEdit::singleline(&mut state.search)
-                .hint_text("Rechercher…")
-                .desired_width(f32::INFINITY),
-        );
-        let families = if state.generators {
-            GENERATOR_CATEGORIES
-        } else {
-            EFFECT_CATEGORIES
-        };
+        let state = &mut self.bank[kind as usize];
+        ui.label(egui::RichText::new(kind.title()).semibold());
+        let families = kind.families();
         let family_name = state
             .family
             .and_then(|family| families.get(family))
             .map_or("Toutes les familles", |(name, _)| *name);
-        egui::ComboBox::from_id_salt(("bank family", state.generators))
-            .selected_text(family_name)
-            .width(ui.available_width() - 8.0)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut state.family, None, "Toutes les familles");
-                for (index, (name, kinds)) in families.iter().enumerate() {
-                    ui.selectable_value(
-                        &mut state.family,
-                        Some(index),
-                        format!("{name} ({})", kinds.len()),
-                    );
-                }
-            });
-        let list: &'static [EffectInfo] = if state.generators {
-            GENERATORS
-        } else {
-            CATALOG
-        };
-        let search = state.search.trim().to_lowercase();
-        let shown: Vec<BankItem> = list
-            .iter()
-            .filter(|info| {
-                state.family.is_none_or(|family| {
-                    families
-                        .get(family)
-                        .is_some_and(|(_, kinds)| kinds.contains(&info.kind))
-                })
-            })
-            .filter(|info| search.is_empty() || info.label.to_lowercase().contains(&search))
-            .map(|info| BankItem {
-                info,
-                generator: state.generators,
-            })
-            .collect();
+        // The search and the families share one line, half each.
+        ui.horizontal(|ui| {
+            let half = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).max(60.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut state.search)
+                    .hint_text("Rechercher…")
+                    .desired_width(half),
+            );
+            egui::ComboBox::from_id_salt(("bank family", kind as usize))
+                .selected_text(family_name)
+                .width(half - 24.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut state.family, None, "Toutes les familles");
+                    for (index, (name, kinds)) in families.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut state.family,
+                            Some(index),
+                            format!("{name} ({})", kinds.len()),
+                        );
+                    }
+                });
+        });
+        let shown = filtered(kind, state);
         ui.add_space(4.0);
         egui::ScrollArea::vertical()
-            .id_salt("bank")
+            .id_salt(("bank", kind as usize))
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let tile = tile_size(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                    ui.spacing_mut().item_spacing = Vec2::new(TILE_GAP, TILE_GAP);
                     for item in shown {
                         let (rect, response) =
-                            ui.allocate_exact_size(TILE + Vec2::new(0.0, 18.0), Sense::click_and_drag());
+                            ui.allocate_exact_size(tile + Vec2::new(0.0, 18.0), Sense::click_and_drag());
                         response.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, item.info.label)
                         });
-                        let image = Rect::from_min_size(rect.min, TILE);
+                        let image = Rect::from_min_size(rect.min, tile);
                         paint_preview(ui, previews, item, image);
                         ui.painter().text(
                             egui::pos2(rect.left() + 2.0, image.bottom() + 3.0),
@@ -255,4 +299,91 @@ fn drag_label(ui: &egui::Ui, item: BankItem) {
     );
     painter.rect_filled(rect, theme::RADIUS, palette.menu);
     painter.galley(rect.min + Vec2::new(6.0, 3.0), text, palette.text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(family: Option<usize>, search: &str) -> BankState {
+        BankState {
+            family,
+            search: search.to_owned(),
+        }
+    }
+
+    #[test]
+    fn empty_search_and_family_returns_everything() {
+        assert_eq!(
+            filtered(BankKind::Effects, &state(None, "")).len(),
+            CATALOG.len()
+        );
+        assert_eq!(
+            filtered(BankKind::Generators, &state(None, "  ")).len(),
+            GENERATORS.len()
+        );
+    }
+
+    #[test]
+    fn generator_items_are_flagged() {
+        assert!(
+            filtered(BankKind::Generators, &state(None, ""))
+                .iter()
+                .all(|item| item.generator)
+        );
+        assert!(
+            filtered(BankKind::Effects, &state(None, ""))
+                .iter()
+                .all(|item| !item.generator)
+        );
+    }
+
+    #[test]
+    fn search_is_case_insensitive() {
+        let label = CATALOG[0].label;
+        let upper = filtered(BankKind::Effects, &state(None, &label.to_uppercase()));
+        let lower = filtered(BankKind::Effects, &state(None, &label.to_lowercase()));
+        assert!(!upper.is_empty());
+        assert_eq!(upper, lower);
+        assert!(upper.iter().any(|item| item.info.label == label));
+    }
+
+    #[test]
+    fn family_filters_by_kind() {
+        let (_, kinds) = EFFECT_CATEGORIES[0];
+        let shown = filtered(BankKind::Effects, &state(Some(0), ""));
+        assert!(!shown.is_empty());
+        assert!(shown.iter().all(|item| kinds.contains(&item.info.kind)));
+        assert_eq!(
+            shown.len(),
+            CATALOG
+                .iter()
+                .filter(|info| kinds.contains(&info.kind))
+                .count()
+        );
+    }
+
+    #[test]
+    fn previews_fill_the_width_of_the_pane() {
+        // A narrow pane: one column, as wide as the pane.
+        let narrow = tile_size(TILE_MIN + 8.0);
+        assert!((narrow.x - TILE_MIN).abs() < 1e-3, "{narrow:?}");
+        // Wide enough for three: three columns share the width.
+        let wide = tile_size(3.0 * TILE_MIN + 2.0 * TILE_GAP + 8.0 + 30.0);
+        let columns = ((wide.x * 3.0 + 2.0 * TILE_GAP + 8.0)
+            / (3.0 * TILE_MIN + 2.0 * TILE_GAP + 8.0 + 30.0)
+            * 3.0)
+            .round();
+        assert_eq!(columns, 3.0);
+        assert!(wide.x > TILE_MIN, "{wide:?}");
+        // Always 16:9, rounded to a point.
+        assert!((wide.y - wide.x * 9.0 / 16.0).abs() <= 0.5);
+        // Never under the narrowest, whatever the pane.
+        assert!(tile_size(10.0).x >= TILE_MIN);
+    }
+
+    #[test]
+    fn unknown_family_shows_nothing() {
+        assert!(filtered(BankKind::Effects, &state(Some(usize::MAX), "")).is_empty());
+    }
 }

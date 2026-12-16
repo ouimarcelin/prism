@@ -19,9 +19,7 @@ const OPACITY: ParamInfo = ParamInfo {
     choices: &[],
 };
 
-use crate::effects::{
-    Tools, animation_settings, band_menu, dashboard_section, effect_section, generator_settings,
-};
+use crate::effects::{Tools, animation_settings, band_menu, effect_section, generator_settings};
 use crate::labels;
 use crate::panel::{Action, ControlPanel, FrameInfo};
 use crate::slider::Slider;
@@ -29,12 +27,10 @@ use crate::theme::{self, Emphasis};
 
 impl ControlPanel {
     /// Settings of the selection: its group, its layer and its clip (their
-    /// effects are in [`ControlPanel::effects_panel`]).
-    pub(crate) fn settings_panel(&mut self, ui: &mut egui::Ui, frame: &FrameInfo<'_>) {
-        egui::ScrollArea::vertical()
-            .id_salt("settings panel")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+    /// effects are in [`ControlPanel::effects_body`]).
+    pub(crate) fn settings_body(&mut self, ui: &mut egui::Ui, frame: &FrameInfo<'_>) {
+        {
+            {
                 let Some(slot) = self.selected else {
                     ui.label(RichText::new("Sélectionnez une case de la grille.").weak());
                     return;
@@ -56,16 +52,15 @@ impl ControlPanel {
                 self.layer_properties(ui, slot);
                 ui.separator();
                 self.clip_properties(ui, slot, status);
-            });
+            }
+        }
     }
 
     /// Chains of effects of the selection, from the clip out to the
     /// composition; an effect of the bank dropped on one joins it.
-    pub(crate) fn effects_panel(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .id_salt("effects panel")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+    pub(crate) fn effects_body(&mut self, ui: &mut egui::Ui) {
+        {
+            {
                 let selected = self.selected;
                 let layer = selected.map(|slot| slot.layer);
                 let group = layer.and_then(|layer| {
@@ -117,7 +112,8 @@ impl ControlPanel {
                     }
                     ui.separator();
                 }
-            });
+            }
+        }
     }
 
     /// The chain of effects of `owner`, if it still exists.
@@ -419,7 +415,6 @@ impl ControlPanel {
                     ui.label(device);
                     ui.end_row();
                 });
-            dashboard_section(ui, slot, &mut clip.dashboard, &mut self.learn);
             return;
         }
         // A patch: its name; its graph is edited in the node editor.
@@ -441,7 +436,6 @@ impl ControlPanel {
                         .clicked();
                     ui.end_row();
                 });
-            dashboard_section(ui, slot, &mut clip.dashboard, &mut self.learn);
             if open_nodal {
                 self.top_view = crate::panel::TopView::Nodal;
             }
@@ -462,7 +456,6 @@ impl ControlPanel {
             if let Some(generator) = clip.source.generator_mut() {
                 browse = generator_settings(ui, generator, &mut self.learn, slot);
             }
-            dashboard_section(ui, slot, &mut clip.dashboard, &mut self.learn);
             if browse {
                 self.open_generator_browser(slot);
             }
@@ -633,7 +626,6 @@ impl ControlPanel {
                 });
                 ui.end_row();
             });
-        dashboard_section(ui, slot, &mut clip.dashboard, &mut self.learn);
         if relocate {
             self.relocate_dialog(slot);
         }
@@ -738,7 +730,7 @@ impl ControlPanel {
 /// The program image, as large as its pane allows without distortion,
 /// centred, with its size and outputs under it.
 pub(crate) fn output_monitor(ui: &mut egui::Ui, frame: &FrameInfo<'_>) {
-    ui.label(RichText::new("Programme").semibold());
+    ui.label(RichText::new("Sortie").semibold());
     let Some((texture, resolution)) = frame.preview else {
         ui.label(RichText::new("Aperçu indisponible").weak());
         return;

@@ -12,6 +12,7 @@ use prism_core::{
 };
 use prism_engine::{Command, EngineStatus};
 
+use crate::arrangement::arrange;
 use crate::crossfade::AutoFade;
 use crate::document::{Document, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS};
 use crate::learn::Learn;
@@ -186,8 +187,8 @@ pub struct ControlPanel {
     pub(crate) selected: Option<Slot>,
     /// Layer or group whose name is being edited, with its name before.
     pub(crate) renaming: Option<(crate::grid::Target, String)>,
-    /// The bank of effects and generators.
-    pub(crate) bank: crate::bank::BankState,
+    /// What the effect and generator panes of the bank show, by [`crate::bank::BankKind`].
+    pub(crate) bank: [crate::bank::BankState; 2],
     /// What the top pane shows.
     pub(crate) top_view: TopView,
     /// The node editor, while it shows a patch.
@@ -233,7 +234,7 @@ impl ControlPanel {
             document,
             selected,
             renaming: None,
-            bank: crate::bank::BankState::default(),
+            bank: Default::default(),
             preview_asked: None,
             top_view: TopView::Layers,
             nodal: None,
@@ -1612,40 +1613,30 @@ fn pane(ui: &mut egui::Ui, id: &str, rect: egui::Rect, frame: egui::Frame) -> eg
 }
 
 impl ControlPanel {
-    /// The panes of the window: the layers on top; under them the
-    /// monitors, the settings, the effects of the selection and the bank.
-    /// Every line between panes is dragged; the sizes are kept.
+    /// The panes of the window: the macros on top; under them the output,
+    /// the layer and, in a right column, the generators above the effects;
+    /// at the bottom the layers and the parameters. Every line between
+    /// panes is dragged; the sizes are kept.
     fn panes(&mut self, ui: &mut egui::Ui, frame: &FrameInfo<'_>) {
         let style = ui.style().clone();
         let area = ui.available_rect_before_wrap();
         ui.allocate_rect(area, egui::Sense::hover());
-        let layout = self.preferences.layout.clone();
-        let top_height = (area.height() * layout.layers)
-            .clamp(PANE_MIN, (area.height() - PANE_MIN).max(PANE_MIN));
-        let split_y = area.top() + top_height;
-        let layers_rect = egui::Rect::from_min_max(area.min, egui::pos2(area.right(), split_y));
-        let bottom = egui::Rect::from_min_max(egui::pos2(area.left(), split_y), area.max);
-        // Column edges from the shares.
-        let total: f32 = layout.columns.iter().sum::<f32>().max(1e-3);
-        let mut edges = [bottom.left(); 5];
-        for (index, share) in layout.columns.iter().enumerate() {
-            edges[index + 1] = edges[index] + bottom.width() * share / total;
-        }
-        edges[4] = bottom.right();
-        let column = |index: usize| {
-            egui::Rect::from_min_max(
-                egui::pos2(edges[index], bottom.top()),
-                egui::pos2(edges[index + 1], bottom.bottom()),
-            )
-        };
-        let monitors = column(0);
-        let output_height = monitors.height() * layout.output;
-        let split_monitor = monitors.top() + output_height;
-
+        let rects = arrange(area, &self.preferences.layout, PANE_MIN);
         let canvas = theme::canvas_frame(&style);
         let side = theme::side_frame(&style);
-        let mut top_ui = pane(ui, "layers", layers_rect, canvas);
-        top_ui.horizontal(|ui| {
+
+        let mut macros_ui = pane(ui, "macros", rects.macros, side);
+        self.macros_bar(&mut macros_ui);
+        let mut output_ui = pane(ui, "output monitor", rects.output, side);
+        crate::inspector::output_monitor(&mut output_ui, frame);
+        let mut layer_ui = pane(ui, "layer monitor", rects.layer, side);
+        self.preview_monitor(&mut layer_ui, frame);
+        let mut generator_ui = pane(ui, "generators", rects.generator, side);
+        self.generator_bank(&mut generator_ui, frame.generator_previews);
+        let mut effect_ui = pane(ui, "effect bank", rects.effect, side);
+        self.effect_bank(&mut effect_ui, frame.generator_previews);
+        let mut layers_ui = pane(ui, "layers", rects.layers, canvas);
+        layers_ui.horizontal(|ui| {
             for (view, label) in [
                 (TopView::Layers, "Calques"),
                 (TopView::Timeline, "Timeline"),
@@ -1656,96 +1647,112 @@ impl ControlPanel {
                 }
             }
         });
-        top_ui.add_space(4.0);
+        layers_ui.add_space(4.0);
         match self.top_view {
-            TopView::Layers => self.grid(&mut top_ui, frame.status),
-            TopView::Timeline => self.keyframes_panel(&mut top_ui, frame.status),
-            TopView::Nodal => self.nodal_panel(&mut top_ui),
+            TopView::Layers => self.grid(&mut layers_ui, frame.status),
+            TopView::Timeline => self.keyframes_panel(&mut layers_ui, frame.status),
+            TopView::Nodal => self.nodal_panel(&mut layers_ui),
         }
-        let mut output_ui = pane(
-            ui,
-            "output monitor",
-            egui::Rect::from_min_max(monitors.min, egui::pos2(monitors.right(), split_monitor)),
-            side,
-        );
-        crate::inspector::output_monitor(&mut output_ui, frame);
-        let mut preview_ui = pane(
-            ui,
-            "preview monitor",
-            egui::Rect::from_min_max(egui::pos2(monitors.left(), split_monitor), monitors.max),
-            side,
-        );
-        self.preview_monitor(&mut preview_ui, frame);
-        let mut settings_ui = pane(ui, "settings", column(1), side);
-        self.settings_panel(&mut settings_ui, frame);
-        let mut effects_ui = pane(ui, "effects", column(2), side);
-        effects_ui.label(egui::RichText::new("Effets de la sélection").heading());
-        self.effects_panel(&mut effects_ui);
-        let mut bank_ui = pane(ui, "bank", column(3), side);
-        self.bank_panel(&mut bank_ui, frame.generator_previews);
+        let mut parameter_ui = pane(ui, "parameter", rects.parameter, side);
+        parameter_ui.label(egui::RichText::new("Paramètre").semibold());
+        egui::ScrollArea::vertical()
+            .id_salt("parameter panel")
+            .auto_shrink([false, false])
+            .show(&mut parameter_ui, |ui| {
+                self.settings_body(ui, frame);
+                ui.separator();
+                ui.label(egui::RichText::new("Effets de la sélection").heading());
+                self.effects_body(ui);
+            });
 
         // Lines between panes.
-        let mut changed = false;
         let mut stopped = false;
         let layout = &mut self.preferences.layout;
+        let rest = area.bottom() - rects.macros.bottom();
         let (moved, done) = splitter(
             ui,
-            "layers",
-            egui::Rect::from_x_y_ranges(area.x_range(), split_y..=split_y),
+            "macros",
+            egui::Rect::from_x_y_ranges(
+                area.x_range(),
+                rects.macros.bottom()..=rects.macros.bottom(),
+            ),
             1,
         );
         if let Some(dy) = moved {
             let start = self
                 .layout_drag
                 .get_or_insert_with(|| layout.clone())
-                .layers;
-            layout.layers = (start + dy / area.height()).clamp(0.15, 0.85);
-            changed = true;
+                .macros;
+            layout.macros = (start + dy / area.height()).clamp(0.05, 0.35);
         }
         stopped |= done;
-        for index in 0..3 {
-            let x = edges[index + 1];
+        let (moved, done) = splitter(
+            ui,
+            "rows",
+            egui::Rect::from_x_y_ranges(
+                area.x_range(),
+                rects.output.bottom()..=rects.output.bottom(),
+            ),
+            1,
+        );
+        if let Some(dy) = moved {
+            let start = self.layout_drag.get_or_insert_with(|| layout.clone()).top;
+            layout.top = (start + dy / rest.max(1.0)).clamp(0.15, 0.85);
+        }
+        stopped |= done;
+        // The line before the right column runs through both rows.
+        let edges = [
+            (
+                rects.output.right(),
+                rects.output.top(),
+                rects.output.bottom(),
+            ),
+            (rects.layer.right(), rects.layer.top(), area.bottom()),
+        ];
+        for (index, (x, top, bottom)) in edges.into_iter().enumerate() {
             let (moved, done) = splitter(
                 ui,
-                ["column 1", "column 2", "column 3"][index],
-                egui::Rect::from_x_y_ranges(x..=x, bottom.y_range()),
+                ["column 1", "column 2"][index],
+                egui::Rect::from_x_y_ranges(x..=x, top..=bottom),
                 0,
             );
             if let Some(dx) = moved {
                 let start = self
                     .layout_drag
                     .get_or_insert_with(|| layout.clone())
-                    .columns;
-                let share = dx / bottom.width() * total;
+                    .widths;
+                let total: f32 = start.iter().sum::<f32>().max(1e-3);
+                let share = dx / area.width().max(1.0) * total;
                 let low = 0.08 * total;
                 let pair = start[index] + start[index + 1];
-                let left = (start[index] + share).clamp(low, pair - low);
-                layout.columns[index] = left;
-                layout.columns[index + 1] = pair - left;
-                changed = true;
+                let left = (start[index] + share).clamp(low, (pair - low).max(low));
+                layout.widths[index] = left;
+                layout.widths[index + 1] = pair - left;
             }
             stopped |= done;
         }
         let (moved, done) = splitter(
             ui,
-            "monitors",
-            egui::Rect::from_x_y_ranges(monitors.x_range(), split_monitor..=split_monitor),
+            "bank",
+            egui::Rect::from_x_y_ranges(
+                rects.generator.x_range(),
+                rects.generator.bottom()..=rects.generator.bottom(),
+            ),
             1,
         );
         if let Some(dy) = moved {
             let start = self
                 .layout_drag
                 .get_or_insert_with(|| layout.clone())
-                .output;
-            layout.output = (start + dy / monitors.height()).clamp(0.15, 0.85);
-            changed = true;
+                .generators;
+            let height = (rects.generator.height() + rects.effect.height()).max(1.0);
+            layout.generators = (start + dy / height).clamp(0.2, 0.8);
         }
         stopped |= done;
         if stopped {
             self.layout_drag = None;
             self.save_preferences();
         }
-        let _ = changed;
     }
 
     /// The selected cell, drawn apart with its own effects.
@@ -1755,7 +1762,7 @@ impl ControlPanel {
             .and_then(|slot| self.document.composition().clip(slot))
             .map(|clip| clip.name.clone());
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Aperçu").semibold());
+            ui.label(egui::RichText::new("Calque").semibold());
             if let Some(name) = &name {
                 ui.label(egui::RichText::new(name).weak());
             }

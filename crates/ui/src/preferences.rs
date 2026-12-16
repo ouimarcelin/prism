@@ -78,22 +78,27 @@ pub struct Preferences {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
-    /// Share of the height taken by the layers, at the top.
-    pub layers: f32,
-    /// Shares of the width of the four columns under the layers: monitors,
-    /// settings, effects of the selection, bank.
-    pub columns: [f32; 4],
-    /// Share of the monitors column taken by the output monitor, on top of
-    /// the preview monitor.
-    pub output: f32,
+    /// Share of the window height taken by the band of macros, on top.
+    pub macros: f32,
+    /// Share of the height under the macros taken by the top row (output,
+    /// layer, generators and effects); the rest is the layers and the
+    /// parameters.
+    pub top: f32,
+    /// Shares of the width taken by the output, the layer, and the right
+    /// column (generators and effects above, parameters below).
+    pub widths: [f32; 3],
+    /// Share of the right column of the top row taken by the generators,
+    /// on top of the effects.
+    pub generators: f32,
 }
 
 impl Default for Layout {
     fn default() -> Self {
         Self {
-            layers: 0.5,
-            columns: [0.22, 0.26, 0.26, 0.26],
-            output: 0.5,
+            macros: 0.12,
+            top: 0.5,
+            widths: [0.3, 0.4, 0.3],
+            generators: 0.5,
         }
     }
 }
@@ -257,6 +262,35 @@ mod tests {
         let json = std::fs::read_to_string(&path).unwrap();
         assert!(!json.contains("\"output_screen\""));
         assert_eq!(Preferences::load(&path), loaded);
+    }
+
+    #[test]
+    fn the_layout_of_earlier_versions_falls_back_to_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        std::fs::write(
+            &path,
+            br#"{"layout": {"layers": 0.4, "columns": [0.2, 0.2, 0.3, 0.3], "output": 0.6}}"#,
+        )
+        .unwrap();
+        assert_eq!(Preferences::load(&path).layout, Layout::default());
+    }
+
+    #[test]
+    fn a_layout_is_kept_through_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let preferences = Preferences {
+            layout: Layout {
+                macros: 0.2,
+                top: 0.6,
+                widths: [0.2, 0.5, 0.3],
+                generators: 0.4,
+            },
+            ..Preferences::default()
+        };
+        preferences.save(&path).unwrap();
+        assert_eq!(Preferences::load(&path).layout, preferences.layout);
     }
 
     #[test]

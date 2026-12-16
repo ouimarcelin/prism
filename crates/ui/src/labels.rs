@@ -122,7 +122,7 @@ pub(crate) fn target(
         ControlTarget::LayerStop { layer } => format!("Arrêter {}", layer_name(*layer)),
         ControlTarget::Crossfader => "Crossfader".to_owned(),
         ControlTarget::Dashboard { slot, slider } => {
-            format!("Curseur {} du clip {}", slider + 1, clip_name(*slot))
+            format!("Macro {} du clip {}", slider + 1, clip_name(*slot))
         }
         ControlTarget::EffectParam {
             owner,
