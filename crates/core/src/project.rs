@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::vector::Scene;
 use crate::{Clip, Composition, Slot, Stage};
 
 /// Version of the project file format written by this build.
@@ -64,6 +65,8 @@ pub struct MissingMedia {
 pub struct Project {
     /// The composition of the project.
     pub composition: Composition,
+    /// Vector scenes of the project, in the order of the scene bar.
+    pub scenes: Vec<Scene>,
 }
 
 #[derive(Serialize)]
@@ -71,17 +74,24 @@ struct DocumentOut<'a> {
     format_version: u32,
     generator: &'a str,
     composition: &'a Composition,
+    #[serde(skip_serializing_if = "<[Scene]>::is_empty")]
+    scenes: &'a [Scene],
 }
 
 #[derive(Deserialize)]
 struct DocumentIn {
     composition: Composition,
+    #[serde(default)]
+    scenes: Vec<Scene>,
 }
 
 impl Project {
     /// Creates a project around a composition.
     pub fn new(composition: Composition) -> Self {
-        Self { composition }
+        Self {
+            composition,
+            scenes: Vec::new(),
+        }
     }
 
     /// Serializes the project to pretty-printed JSON. Media and effect file
@@ -104,10 +114,17 @@ impl Project {
                 }
             }
         }
+        let mut scenes = self.scenes.clone();
+        if let Some(base) = base_dir {
+            for scene in &mut scenes {
+                scene.map_paths(&|path| relativize(path, base));
+            }
+        }
         let document = DocumentOut {
             format_version: FORMAT_VERSION,
             generator: GENERATOR,
             composition: &composition,
+            scenes: &scenes,
         };
         Ok(serde_json::to_string_pretty(&document)?)
     }
@@ -126,7 +143,10 @@ impl Project {
                 supported: FORMAT_VERSION,
             });
         }
-        let mut composition = serde_json::from_value::<DocumentIn>(value)?.composition;
+        let DocumentIn {
+            mut composition,
+            mut scenes,
+        } = serde_json::from_value::<DocumentIn>(value)?;
         if let Some(base) = base_dir {
             for clip in composition.clips_mut() {
                 map_media_path(clip, |path| resolve(path, base));
@@ -142,7 +162,15 @@ impl Project {
                 }
             }
         }
-        Ok(Self { composition })
+        if let Some(base) = base_dir {
+            for scene in &mut scenes {
+                scene.map_paths(&|path| resolve(path, base));
+            }
+        }
+        Ok(Self {
+            composition,
+            scenes,
+        })
     }
 
     /// Writes the project to a file. The write is atomic: on failure, an
@@ -161,6 +189,11 @@ impl Project {
             source,
         })?;
         Self::from_json(&json, path.parent())
+    }
+
+    /// The scene at `index` of the scene bar.
+    pub fn scene(&self, index: usize) -> Option<&Scene> {
+        self.scenes.get(index)
     }
 
     /// Clips whose media file does not exist, in grid order.

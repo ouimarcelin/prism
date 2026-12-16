@@ -26,6 +26,7 @@ mod preset;
 mod project;
 mod stage;
 mod value;
+pub mod vector;
 mod warp;
 
 pub use clip::{
