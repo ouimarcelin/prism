@@ -1,7 +1,7 @@
 # 0048 – Structure de la fenêtre de contrôle
 
 - Date : 2026-10-23
-- Statut : Acceptée (remplace la disposition grille + inspecteur à droite)
+- Statut : Remplacée par [0052](0052-nouvelle-disposition.md) (avait remplacé la disposition grille + inspecteur à droite)
 
 ## Contexte
 
