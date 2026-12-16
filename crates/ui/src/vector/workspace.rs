@@ -38,6 +38,8 @@ pub(crate) struct Workspace {
     /// Whether the press that started the current gesture was on the canvas.
     active: bool,
     panning: bool,
+    /// Where the pointer was last seen over the canvas, in scene pixels.
+    pub(crate) hover: Option<Pos>,
     /// Size of the scene the view was last fitted to.
     fitted: Option<Resolution>,
 }
@@ -77,6 +79,10 @@ impl Workspace {
     /// Applies one frame of pointer input over the canvas whose top left
     /// corner is `origin`.
     pub(crate) fn pointer(&mut self, scene: &mut Scene, origin: Pos2, input: &PointerInput) {
+        self.hover = input
+            .pos
+            .filter(|_| input.hover)
+            .map(|at| self.editor.view.to_scene(origin, at));
         let editor = &mut self.editor;
         if input.hover {
             if input.zoom.is_finite()
@@ -161,6 +167,7 @@ impl Workspace {
         if !mods.alt
             && let Some(tool) = Tool::from_key(key, mods.shift)
         {
+            self.editor.finish_pen();
             self.editor.tool = tool;
             return false;
         }
@@ -352,6 +359,15 @@ fn paint_overlay(painter: &egui::Painter, origin: Pos2, workspace: &Workspace, s
         paint_bounds(painter, origin, &view, &bounds);
     }
 
+    if let (Some(last), Some(hover)) = (editor.pen_last(), workspace.hover) {
+        let ghost = [last, prism_core::vector::Anchor::corner(hover)];
+        let points: Vec<Pos2> = flatten(&ghost, false, 16).into_iter().map(screen).collect();
+        painter.add(egui::Shape::line(
+            points,
+            Stroke::new(1.0, ACCENT.gamma_multiply(0.7)),
+        ));
+        painter.circle_filled(screen(last.position), 3.5, ACCENT);
+    }
     if let Some((a, b)) = editor.marquee() {
         let rect = Rect::from_two_pos(screen(a), screen(b));
         painter.rect(

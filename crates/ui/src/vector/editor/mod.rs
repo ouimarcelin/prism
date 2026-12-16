@@ -13,9 +13,12 @@ use prism_core::vector::{
     remove_anchor,
 };
 
+mod pen;
+
 use super::hit::{hit_anchor, hit_handle, hit_item, hit_segment, hit_shape};
 use super::tool::Tool;
 use super::view::View;
+use pen::{convert_drag, retract_handles};
 
 /// Pixels of the screen within which a click reaches a point or a line.
 pub(crate) const HIT_PIXELS: f32 = 6.0;
@@ -146,6 +149,15 @@ enum Gesture {
         start: Pos,
         item: Option<ItemId>,
     },
+    /// Dragging out the handles of the anchor the pen just placed.
+    Pen { closing: bool },
+    /// Pulling handles out of a point, or breaking them, with the convert
+    /// tool.
+    Convert {
+        item: ItemId,
+        index: usize,
+        original: Anchor,
+    },
 }
 
 /// The editor: the current tool, what is selected and the gesture going on.
@@ -164,6 +176,8 @@ pub(crate) struct Editor {
     /// Where the pointer pressed, to tell a click from a drag.
     pressed_at: Option<Pos>,
     pending: Option<Pending>,
+    /// The path the pen is drawing.
+    pen: Option<pen::PenPath>,
 }
 
 impl Default for Editor {
@@ -178,6 +192,7 @@ impl Default for Editor {
             gesture: None,
             pressed_at: None,
             pending: None,
+            pen: None,
         }
     }
 }
@@ -300,6 +315,14 @@ impl Editor {
     /// Forgets selected items and anchors that no longer exist.
     pub(crate) fn prune(&mut self, scene: &Scene) {
         self.selection.retain(|id| scene.find(*id).is_some());
+        if self
+            .pen
+            .as_ref()
+            .and_then(|p| p.item)
+            .is_some_and(|id| scene.find(id).is_none())
+        {
+            self.pen = None;
+        }
         self.anchors.retain(|(id, index)| {
             scene
                 .find(*id)
@@ -344,9 +367,10 @@ impl Editor {
             Tool::Direct => self.press_direct(scene, at, mods),
             Tool::Rectangle => self.start_create(ShapeKind::Rectangle, at),
             Tool::Ellipse => self.start_create(ShapeKind::Ellipse, at),
-            Tool::Pen | Tool::AddAnchor | Tool::DeleteAnchor | Tool::ConvertAnchor => {
-                self.press_path_tool(scene, at, mods);
-            }
+            Tool::Pen => self.pen_press(scene, at, mods),
+            Tool::AddAnchor => self.add_anchor_press(scene, at),
+            Tool::DeleteAnchor => self.delete_anchor_press(scene, at),
+            Tool::ConvertAnchor => self.convert_press(scene, at),
             Tool::Hand | Tool::Zoom => {}
         }
     }
@@ -358,7 +382,6 @@ impl Editor {
             .pressed_at
             .is_some_and(|start| dist(start, to) * self.view.zoom >= DRAG_PIXELS);
         let Some(gesture) = self.gesture.take() else {
-            self.drag_path_tool(scene, to, mods);
             return;
         };
         let gesture = match gesture {
@@ -562,13 +585,33 @@ impl Editor {
                 let item = self.update_create(scene, kind, start, to, item, mods, travelled);
                 Gesture::Create { kind, start, item }
             }
+            Gesture::Pen { closing } => {
+                if travelled {
+                    self.pen_drag(scene, to, mods, closing);
+                }
+                Gesture::Pen { closing }
+            }
+            Gesture::Convert {
+                item,
+                index,
+                original,
+            } => {
+                if travelled {
+                    convert_drag(scene, item, index, &original, to, mods);
+                }
+                Gesture::Convert {
+                    item,
+                    index,
+                    original,
+                }
+            }
         };
         let _ = tolerance;
         self.gesture = Some(gesture);
     }
 
     /// The pointer goes up.
-    pub(crate) fn release(&mut self, scene: &mut Scene, at: Pos, mods: Mods) {
+    pub(crate) fn release(&mut self, scene: &mut Scene, at: Pos, _mods: Mods) {
         let gesture = self.gesture.take();
         let click = self
             .pressed_at
@@ -592,7 +635,19 @@ impl Editor {
             }
             _ => {}
         }
-        self.release_path_tool(scene, at, mods, click);
+        if matches!(gesture, Some(Gesture::Pen { closing: true })) {
+            // Closing a path ends it.
+            self.finish_pen();
+        }
+        if let Some(Gesture::Convert {
+            item,
+            index,
+            original,
+        }) = &gesture
+            && click
+        {
+            retract_handles(scene, *item, *index, original);
+        }
     }
 
     fn press_selection(&mut self, scene: &mut Scene, at: Pos, mods: Mods) {

@@ -186,3 +186,37 @@ fn the_grid_can_be_shown_again_and_the_engine_follows() {
             .any(|a| matches!(a, Action::Engine(Command::ShowScene(Some(0)))))
     );
 }
+
+fn click_at(ctx: &egui::Context, panel: &mut ControlPanel, x: f32, y: f32) {
+    frame(ctx, panel, vec![moved(x, y)]);
+    frame(ctx, panel, vec![button(x, y, true)]);
+    frame(ctx, panel, vec![button(x, y, false)]);
+}
+
+#[test]
+fn the_pen_draws_a_closed_path_click_by_click() {
+    let (ctx, mut panel) = start();
+    frame(&ctx, &mut panel, vec![press(Key::P, Modifiers::NONE)]);
+    for (x, y) in [(500.0, 300.0), (700.0, 300.0), (700.0, 500.0)] {
+        click_at(&ctx, &mut panel, x, y);
+    }
+    click_at(&ctx, &mut panel, 500.0, 300.0);
+    let scene = &panel.document().scenes()[0];
+    assert_eq!(scene.items().len(), 1);
+    assert!(matches!(
+        scene.items()[0].kind,
+        prism_core::vector::ItemKind::Shape { closed: true, .. }
+    ));
+    frame(&ctx, &mut panel, vec![press(Key::Z, Modifiers::COMMAND)]);
+    let anchors = match &panel.document().scenes()[0]
+        .items()
+        .first()
+        .map(|i| &i.kind)
+    {
+        Some(prism_core::vector::ItemKind::Shape { anchors, closed }) => {
+            Some((anchors.len(), *closed))
+        }
+        _ => None,
+    };
+    assert_eq!(anchors, Some((3, false)), "undo reopens the path");
+}

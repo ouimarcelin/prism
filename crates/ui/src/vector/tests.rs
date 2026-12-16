@@ -525,3 +525,305 @@ fn nudging_in_direct_selection_moves_the_selected_anchors() {
     assert_eq!(anchors[2].position, p(100.0, 90.0));
     assert_eq!(anchors[1].position, p(100.0, 0.0));
 }
+
+// ------------------------------------------------------------------- pen
+
+fn is_open(scene: &Scene, id: ItemId) -> bool {
+    matches!(
+        scene.find(id).unwrap().kind,
+        ItemKind::Shape { closed: false, .. }
+    )
+}
+
+#[test]
+fn pen_clicks_make_an_open_path_of_corner_points() {
+    let mut scene = Scene::new("t");
+    let mut e = editor(Tool::Pen);
+    click(&mut e, &mut scene, p(0.0, 0.0), NONE);
+    assert!(scene.items().is_empty(), "one point is not a shape yet");
+    click(&mut e, &mut scene, p(100.0, 0.0), NONE);
+    click(&mut e, &mut scene, p(100.0, 100.0), NONE);
+    let id = first(&scene);
+    let anchors = anchors_of(&scene, id);
+    assert_eq!(anchors.len(), 3);
+    assert!(
+        anchors
+            .iter()
+            .all(|a| !a.smooth && a.handle_in == a.position)
+    );
+    assert!(is_open(&scene, id));
+    assert!(
+        scene
+            .find(id)
+            .unwrap()
+            .appearance
+            .active_state()
+            .stroke
+            .is_some()
+    );
+    assert!(e.key(&mut scene, EditKey::Enter, NONE));
+    assert_eq!(e.selection, vec![id]);
+}
+
+#[test]
+fn a_single_pen_click_then_escape_draws_nothing() {
+    let mut scene = Scene::new("t");
+    let mut e = editor(Tool::Pen);
+    click(&mut e, &mut scene, p(5.0, 5.0), NONE);
+    e.key(&mut scene, EditKey::Escape, NONE);
+    assert!(scene.items().is_empty());
+    // Drawing starts afresh.
+    click(&mut e, &mut scene, p(0.0, 0.0), NONE);
+    click(&mut e, &mut scene, p(50.0, 0.0), NONE);
+    assert_eq!(scene.items().len(), 1);
+}
+
+#[test]
+fn dragging_with_the_pen_pulls_symmetric_handles_out_of_the_point() {
+    let mut scene = Scene::new("t");
+    let mut e = editor(Tool::Pen);
+    click(&mut e, &mut scene, p(0.0, 0.0), NONE);
+    gesture(&mut e, &mut scene, p(100.0, 0.0), p(140.0, 30.0), NONE);
+    let a = anchors_of(&scene, first(&scene))[1];
+    assert!(a.smooth);
+    assert_eq!(a.position, p(100.0, 0.0));
+    assert_eq!(a.handle_out, p(140.0, 30.0));
+    assert_eq!(a.handle_in, p(60.0, -30.0));
+}
+
+#[test]
+fn alt_while_dragging_breaks_the_handle() {
+    let mut scene = Scene::new("t");
+    let mut e = editor(Tool::Pen);
+    click(&mut e, &mut scene, p(0.0, 0.0), NONE);
+    gesture(&mut e, &mut scene, p(100.0, 0.0), p(140.0, 30.0), ALT);
+    let a = anchors_of(&scene, first(&scene))[1];
+    assert_eq!(a.handle_out, p(140.0, 30.0));
+    assert_eq!(a.handle_in, p(100.0, 0.0), "no incoming handle");
+    assert!(!a.smooth);
+}
+
+#[test]
+fn shift_constrains_the_new_point_and_its_handles_to_45_degrees() {
+    let mut scene = Scene::new("t");
+    let mut e = editor(Tool::Pen);
+    click(&mut e, &mut scene, p(0.0, 0.0), NONE);
+    click(&mut e, &mut scene, p(100.0, 8.0), SHIFT);
+    let anchors = anchors_of(&scene, first(&scene));
+    assert!(
+        (anchors[1].position.y - 0.0).abs() < 1e-3,
+        "{:?}",
+        anchors[1].position
+    );
+    gesture(&mut e, &mut scene, p(200.0, 0.0), p(240.0, 9.0), SHIFT);
+    let a = anchors_of(&scene, first(&scene))[2];
+    assert!(
+        (a.handle_out.y - 0.0).abs() < 1e-3,
+        "handle on the horizontal: {a:?}"
+    );
+}
+
+#[test]
+fn clicking_the_first_point_closes_the_path_and_fills_it() {
+    let mut scene = Scene::new("t");
+    let mut e = editor(Tool::Pen);
+    for at in [p(0.0, 0.0), p(100.0, 0.0), p(100.0, 100.0)] {
+        click(&mut e, &mut scene, at, NONE);
+    }
+    click(&mut e, &mut scene, p(1.0, 1.0), NONE);
+    let id = first(&scene);
+    assert!(!is_open(&scene, id));
+    assert_eq!(anchors_of(&scene, id).len(), 3, "closing adds no point");
+    assert!(
+        scene
+            .find(id)
+            .unwrap()
+            .appearance
+            .active_state()
+            .fill
+            .is_some()
+    );
+    // The path is done: the next click starts another one.
+    click(&mut e, &mut scene, p(300.0, 300.0), NONE);
+    click(&mut e, &mut scene, p(400.0, 300.0), NONE);
+    assert_eq!(scene.items().len(), 2);
+}
+
+#[test]
+fn dragging_on_the_first_point_curves_the_closing_segment() {
+    let mut scene = Scene::new("t");
+    let mut e = editor(Tool::Pen);
+    for at in [p(0.0, 0.0), p(100.0, 0.0), p(100.0, 100.0)] {
+        click(&mut e, &mut scene, at, NONE);
+    }
+    gesture(&mut e, &mut scene, p(0.0, 0.0), p(-30.0, 30.0), NONE);
+    let a = anchors_of(&scene, first(&scene))[0];
+    assert!(
+        a.smooth && a.handle_in != a.position && a.handle_out != a.position,
+        "{a:?}"
+    );
+    assert!(!is_open(&scene, first(&scene)));
+}
+
+#[test]
+fn the_first_point_does_not_close_a_path_of_two_points() {
+    let mut scene = Scene::new("t");
+    let mut e = editor(Tool::Pen);
+    click(&mut e, &mut scene, p(0.0, 0.0), NONE);
+    click(&mut e, &mut scene, p(100.0, 0.0), NONE);
+    click(&mut e, &mut scene, p(0.0, 0.0), NONE);
+    let id = first(&scene);
+    assert_eq!(anchors_of(&scene, id).len(), 3);
+    assert!(is_open(&scene, id));
+}
+
+#[test]
+fn the_pen_goes_on_from_the_end_of_a_selected_open_path() {
+    let mut scene = Scene::new("t");
+    let mut e = editor(Tool::Pen);
+    click(&mut e, &mut scene, p(0.0, 0.0), NONE);
+    click(&mut e, &mut scene, p(100.0, 0.0), NONE);
+    e.key(&mut scene, EditKey::Enter, NONE);
+    let id = first(&scene);
+    click(&mut e, &mut scene, p(100.0, 0.0), NONE);
+    click(&mut e, &mut scene, p(100.0, 80.0), NONE);
+    assert_eq!(scene.items().len(), 1, "same path");
+    assert_eq!(anchors_of(&scene, id).len(), 3);
+    assert_eq!(anchors_of(&scene, id)[2].position, p(100.0, 80.0));
+    // From the first end, the list turns around.
+    e.key(&mut scene, EditKey::Enter, NONE);
+    click(&mut e, &mut scene, p(0.0, 0.0), NONE);
+    click(&mut e, &mut scene, p(-50.0, 0.0), NONE);
+    let anchors = anchors_of(&scene, id);
+    assert_eq!(anchors.len(), 4);
+    assert_eq!(anchors[3].position, p(-50.0, 0.0));
+    assert_eq!(anchors[0].position, p(100.0, 80.0));
+}
+
+#[test]
+fn command_turns_the_pen_into_the_direct_selection() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Pen);
+    click(&mut e, &mut scene, p(50.0, 50.0), COMMAND);
+    assert_eq!(e.selection, vec![id]);
+    assert_eq!(scene.items().len(), 1, "nothing was drawn");
+}
+
+#[test]
+fn alt_click_on_a_point_with_the_pen_converts_it() {
+    let mut scene = Scene::new("t");
+    let id = scene
+        .add_shape(
+            None,
+            "e",
+            prism_core::vector::ellipse(p(0.0, 0.0), p(100.0, 100.0)),
+            true,
+        )
+        .unwrap();
+    let mut e = editor(Tool::Pen);
+    e.selection = vec![id];
+    click(&mut e, &mut scene, p(100.0, 50.0), ALT);
+    let a = anchors_of(&scene, id)[0];
+    assert_eq!(
+        (a.handle_in, a.handle_out),
+        (a.position, a.position),
+        "a corner now"
+    );
+    assert!(!a.smooth);
+}
+
+#[test]
+fn the_add_tool_splits_a_segment_without_changing_the_curve() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::AddAnchor);
+    click(&mut e, &mut scene, p(50.0, 0.0), NONE);
+    let anchors = anchors_of(&scene, id);
+    assert_eq!(anchors.len(), 5);
+    assert_eq!(anchors[1].position, p(50.0, 0.0));
+    assert_eq!(
+        e.anchors.iter().map(|(_, i)| *i).collect::<Vec<_>>(),
+        vec![1]
+    );
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    assert_eq!(
+        anchors_of(&scene, id).len(),
+        5,
+        "inside the shape, not on a segment"
+    );
+}
+
+#[test]
+fn the_delete_tool_removes_a_point_but_keeps_a_valid_shape() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::DeleteAnchor);
+    click(&mut e, &mut scene, p(100.0, 100.0), NONE);
+    assert_eq!(anchors_of(&scene, id).len(), 3);
+    click(&mut e, &mut scene, p(100.0, 0.0), NONE);
+    assert_eq!(
+        anchors_of(&scene, id).len(),
+        3,
+        "a closed shape keeps three points"
+    );
+}
+
+#[test]
+fn the_convert_tool_pulls_handles_out_and_takes_them_back_on_a_click() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::ConvertAnchor);
+    gesture(&mut e, &mut scene, p(100.0, 100.0), p(140.0, 100.0), NONE);
+    let a = anchors_of(&scene, id)[2];
+    assert!(a.smooth);
+    assert_eq!(a.handle_out, p(140.0, 100.0));
+    assert_eq!(a.handle_in, p(60.0, 100.0));
+    click(&mut e, &mut scene, p(100.0, 100.0), NONE);
+    let a = anchors_of(&scene, id)[2];
+    assert!(!a.smooth);
+    assert_eq!(a.handle_out, a.position);
+}
+
+#[test]
+fn the_convert_tool_breaks_one_handle_apart() {
+    let mut scene = Scene::new("t");
+    let id = scene
+        .add_shape(
+            None,
+            "e",
+            prism_core::vector::ellipse(p(0.0, 0.0), p(100.0, 100.0)),
+            true,
+        )
+        .unwrap();
+    let mut e = editor(Tool::ConvertAnchor);
+    click(&mut e, &mut scene, p(100.0, 50.0), NONE);
+    e.press(&mut scene, p(100.0, 50.0), NONE);
+    e.release(&mut scene, p(100.0, 50.0), NONE);
+    let before = anchors_of(&scene, id)[0];
+    assert_eq!(before.handle_in, before.position, "the click made a corner");
+    // Pull handles out, then drag one of them alone.
+    gesture(&mut e, &mut scene, p(100.0, 50.0), p(100.0, 80.0), NONE);
+    let pulled = anchors_of(&scene, id)[0];
+    gesture(&mut e, &mut scene, pulled.handle_out, p(130.0, 90.0), NONE);
+    let after = anchors_of(&scene, id)[0];
+    assert_eq!(after.handle_out, p(130.0, 90.0));
+    assert_eq!(
+        after.handle_in, pulled.handle_in,
+        "the other handle did not follow"
+    );
+}
+
+#[test]
+fn undoing_the_path_being_drawn_forgets_it() {
+    let mut scene = Scene::new("t");
+    let mut e = editor(Tool::Pen);
+    click(&mut e, &mut scene, p(0.0, 0.0), NONE);
+    click(&mut e, &mut scene, p(100.0, 0.0), NONE);
+    let id = first(&scene);
+    scene.remove(id).unwrap();
+    e.prune(&scene);
+    click(&mut e, &mut scene, p(10.0, 10.0), NONE);
+    click(&mut e, &mut scene, p(60.0, 10.0), NONE);
+    assert_eq!(
+        scene.items().len(),
+        1,
+        "a new path, not a write to the old one"
+    );
+}

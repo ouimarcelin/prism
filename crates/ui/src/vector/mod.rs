@@ -6,7 +6,6 @@
 pub(crate) mod editor;
 pub(crate) mod hit;
 mod panel;
-mod pen;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tool;
