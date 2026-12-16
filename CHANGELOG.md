@@ -7,6 +7,7 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 
 ### Ajouté
 
+- Éditeur vectoriel, groupes et calques (ADR 0056) : `Cmd+G` / `Maj+Cmd+G`, ordre `Cmd+]` `Cmd+[`, verrou `Cmd+2`, masque `Cmd+3`, copier-coller, isolation d'un groupe par double-clic et `Échap`, panneau Calques (arbre, œil, cadenas, renommer, glisser-déposer, opacité, mode de fusion).
 - Éditeur vectoriel, plume (ADR 0055) : `P` (clic, glisser, `Alt`, `Maj`, fermeture, reprise d'un tracé ouvert, aperçu du segment), `+`, `-` et `Maj+C`, `Alt+clic` pour convertir un point, `Cmd` pour la sélection directe.
 - Éditeur vectoriel, première partie (ADR 0055) : plan de travail (zoom, déplacement), outils sélection `V`, sélection directe `A`, rectangle `M`, ellipse `L`, main `H`/Espace, zoom `Z` ; déplacer, redimensionner, pivoter, copier avec Alt, cadre de sélection, flèches, suppression ; points et poignées ; annuler/rétablir par geste ; panneau Apparence. Menu Affichage pour revenir à la grille.
 - Rendu des scènes vectorielles (ADR 0054) : le moteur dessine la scène active (couleurs unies et dégradés, contours, groupes, opacité, transformations, anticrénelage) à la place de la grille, et l'application montre la première scène du projet ouvert. Exemples : `demo-scene` (écrit un projet de démonstration) et `vector-png` (dessine une scène en PNG). Les fonds animés, la fusion et les effets suivent.

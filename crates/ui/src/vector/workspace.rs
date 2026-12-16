@@ -2,7 +2,7 @@
 //! the pointer, and the panel of the look of the selection.
 
 use egui::{Color32, CursorIcon, Key, Pos2, Rect, Sense, Stroke, Vec2, pos2};
-use prism_core::vector::{Bounds, ItemId, ItemKind, Paint, Pos, Scene, flatten};
+use prism_core::vector::{Bounds, Item, ItemId, ItemKind, Paint, Placement, Pos, Scene, flatten};
 use prism_core::{Resolution, Unit};
 
 use super::editor::{EditKey, Editor, Mods};
@@ -29,6 +29,7 @@ pub(crate) struct PointerInput {
     pub(crate) zoom: f32,
     /// Scroll of this frame, in points.
     pub(crate) scroll: Vec2,
+    pub(crate) double_clicked: bool,
 }
 
 /// The editor and the parts of the interface state around it.
@@ -42,6 +43,9 @@ pub(crate) struct Workspace {
     pub(crate) hover: Option<Pos>,
     /// Size of the scene the view was last fitted to.
     fitted: Option<Resolution>,
+    /// What was last copied.
+    pub(crate) clipboard: Vec<Item>,
+    pub(crate) layers: super::layers::LayersState,
 }
 
 fn mods_of(modifiers: egui::Modifiers) -> Mods {
@@ -126,6 +130,11 @@ impl Workspace {
         }
         let Some(at) = input.pos else { return };
         let point = self.editor.view.to_scene(origin, at);
+        if input.double_clicked && self.editor.effective_tool(input.mods) == Tool::Selection {
+            self.editor.enter_group(scene, point);
+            self.active = false;
+            return;
+        }
         if input.pressed {
             self.editor.press(scene, point, input.mods);
         } else if input.down {
@@ -138,31 +147,71 @@ impl Workspace {
         self.editor.prune(scene);
     }
 
+    fn command_key(&mut self, scene: &mut Scene, key: Key, mods: Mods, canvas: Rect) -> bool {
+        let editor = &mut self.editor;
+        let changed = match (key, mods.shift, mods.alt) {
+            (Key::A, false, false) => editor.key(scene, EditKey::SelectAll, mods),
+            (Key::G, false, false) => editor.group_selection(scene),
+            (Key::G, true, false) => editor.ungroup_selection(scene),
+            (Key::CloseBracket, shift, false) => editor.order_selection(
+                scene,
+                if shift {
+                    Placement::Front
+                } else {
+                    Placement::Forward
+                },
+            ),
+            (Key::OpenBracket, shift, false) => editor.order_selection(
+                scene,
+                if shift {
+                    Placement::Back
+                } else {
+                    Placement::Backward
+                },
+            ),
+            (Key::Num2, false, false) => editor.lock_selection(scene),
+            (Key::Num2, false, true) => editor.unlock_all(scene),
+            (Key::Num3, false, false) => editor.hide_selection(scene),
+            (Key::Num3, false, true) => editor.show_all(scene),
+            (Key::C, false, false) => {
+                self.clipboard = editor.copy_selection(scene);
+                false
+            }
+            (Key::X, false, false) => {
+                self.clipboard = editor.copy_selection(scene);
+                editor.delete_items(scene)
+            }
+            (Key::V | Key::F, false, false) => editor.paste(scene, &self.clipboard, false),
+            (Key::B, false, false) => editor.paste(scene, &self.clipboard, true),
+            (Key::Num0, false, false) => {
+                self.fit(canvas, scene);
+                false
+            }
+            (Key::Num1, false, false) => {
+                let zoom = self.editor.view.zoom;
+                self.editor
+                    .view
+                    .zoom_at(canvas.min, canvas.center(), 1.0 / zoom);
+                false
+            }
+            (Key::Plus | Key::Equals, _, false) => {
+                self.editor.view.zoom_at(canvas.min, canvas.center(), 1.25);
+                false
+            }
+            (Key::Minus, _, false) => {
+                self.editor.view.zoom_at(canvas.min, canvas.center(), 0.8);
+                false
+            }
+            _ => false,
+        };
+        self.editor.prune(scene);
+        changed
+    }
+
     /// Handles a key. Returns whether the scene changed.
     pub(crate) fn key(&mut self, scene: &mut Scene, key: Key, mods: Mods, canvas: Rect) -> bool {
         if mods.command {
-            return match key {
-                Key::A => self.editor.key(scene, EditKey::SelectAll, mods),
-                Key::Num0 => {
-                    self.fit(canvas, scene);
-                    false
-                }
-                Key::Num1 => {
-                    let at = canvas.center();
-                    let zoom = self.editor.view.zoom;
-                    self.editor.view.zoom_at(canvas.min, at, 1.0 / zoom);
-                    false
-                }
-                Key::Plus | Key::Equals => {
-                    self.editor.view.zoom_at(canvas.min, canvas.center(), 1.25);
-                    false
-                }
-                Key::Minus => {
-                    self.editor.view.zoom_at(canvas.min, canvas.center(), 0.8);
-                    false
-                }
-                _ => false,
-            };
+            return self.command_key(scene, key, mods, canvas);
         }
         if !mods.alt
             && let Some(tool) = Tool::from_key(key, mods.shift)
@@ -229,8 +278,10 @@ pub(crate) fn canvas(
     let origin = rect.min;
     workspace.fit_if_new(rect, scene);
 
+    let double_clicked = response.double_clicked();
+    let hovered = response.hovered();
     let input = ui.input(|i| PointerInput {
-        hover: response.hovered(),
+        hover: hovered,
         pos: i.pointer.interact_pos(),
         pressed: i.pointer.primary_pressed(),
         down: i.pointer.primary_down(),
@@ -238,12 +289,9 @@ pub(crate) fn canvas(
         mods: mods_of(i.modifiers),
         space: i.key_down(Key::Space),
         middle_down: i.pointer.middle_down(),
+        double_clicked,
         delta: i.pointer.delta(),
-        zoom: if response.hovered() {
-            i.zoom_delta()
-        } else {
-            1.0
-        },
+        zoom: if hovered { i.zoom_delta() } else { 1.0 },
         scroll: if response.hovered() && !i.modifiers.command {
             i.smooth_scroll_delta
         } else {

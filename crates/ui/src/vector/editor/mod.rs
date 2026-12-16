@@ -13,6 +13,7 @@ use prism_core::vector::{
     remove_anchor,
 };
 
+pub(crate) mod organize;
 mod pen;
 
 use super::hit::{hit_anchor, hit_handle, hit_item, hit_segment, hit_shape};
@@ -968,7 +969,8 @@ impl Editor {
                 self.anchors.clear();
                 true
             }
-            EditKey::Enter | EditKey::Escape => self.finish_path(scene),
+            EditKey::Enter => self.finish_path(scene),
+            EditKey::Escape => self.finish_path(scene) || self.exit_group(scene),
         }
     }
 

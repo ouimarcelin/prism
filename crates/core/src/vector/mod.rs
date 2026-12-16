@@ -45,6 +45,9 @@ pub enum VectorError {
     /// Items to group must have the same parent.
     #[error("the items do not share one parent")]
     NotSiblings,
+    /// An item cannot be moved into itself or one of its members.
+    #[error("item {0:?} cannot go inside itself")]
+    IntoItself(ItemId),
     /// There is nothing selected.
     #[error("no item given")]
     EmptySelection,

@@ -64,6 +64,10 @@ impl ControlPanel {
             .default_size(300.0)
             .show(ui, |ui| {
                 if let Some(scene) = self.document.scenes_mut().get_mut(index) {
+                    super::layers::layers_panel(ui, &mut self.workspace, scene);
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(4.0);
                     super::workspace::appearance_panel(ui, &mut self.workspace, scene);
                 }
             });

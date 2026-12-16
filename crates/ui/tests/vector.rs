@@ -220,3 +220,74 @@ fn the_pen_draws_a_closed_path_click_by_click() {
     };
     assert_eq!(anchors, Some((3, false)), "undo reopens the path");
 }
+
+#[test]
+fn group_ungroup_copy_and_paste_work_from_the_keyboard_and_undo() {
+    let (ctx, mut panel) = start();
+    frame(&ctx, &mut panel, vec![press(Key::M, Modifiers::NONE)]);
+    drag(&ctx, &mut panel, (300.0, 300.0), (400.0, 400.0));
+    drag(&ctx, &mut panel, (500.0, 300.0), (600.0, 400.0));
+    let count = |panel: &ControlPanel| panel.document().scenes()[0].items().len();
+    assert_eq!(count(&panel), 2);
+
+    frame(&ctx, &mut panel, vec![press(Key::A, Modifiers::COMMAND)]);
+    frame(&ctx, &mut panel, vec![press(Key::G, Modifiers::COMMAND)]);
+    assert_eq!(count(&panel), 1, "grouped");
+    assert!(matches!(
+        panel.document().scenes()[0].items()[0].kind,
+        prism_core::vector::ItemKind::Group { .. }
+    ));
+
+    frame(&ctx, &mut panel, vec![press(Key::Z, Modifiers::COMMAND)]);
+    assert_eq!(count(&panel), 2, "one undo step ungroups");
+    frame(
+        &ctx,
+        &mut panel,
+        vec![press(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)],
+    );
+    assert_eq!(count(&panel), 1);
+
+    frame(
+        &ctx,
+        &mut panel,
+        vec![press(Key::G, Modifiers::COMMAND | Modifiers::SHIFT)],
+    );
+    assert_eq!(count(&panel), 2, "ungrouped");
+
+    frame(&ctx, &mut panel, vec![press(Key::C, Modifiers::COMMAND)]);
+    frame(&ctx, &mut panel, vec![press(Key::V, Modifiers::COMMAND)]);
+    assert_eq!(count(&panel), 4, "the two selected items were pasted");
+    frame(&ctx, &mut panel, vec![press(Key::Delete, Modifiers::NONE)]);
+    assert_eq!(count(&panel), 2, "the copies were selected after pasting");
+}
+
+#[test]
+fn lock_and_hide_keys_take_the_item_out_of_reach_and_alt_brings_it_back() {
+    let (ctx, mut panel) = start();
+    frame(&ctx, &mut panel, vec![press(Key::M, Modifiers::NONE)]);
+    drag(&ctx, &mut panel, (300.0, 300.0), (400.0, 400.0));
+    frame(&ctx, &mut panel, vec![press(Key::Num2, Modifiers::COMMAND)]);
+    assert!(panel.document().scenes()[0].items()[0].locked);
+    frame(&ctx, &mut panel, vec![press(Key::V, Modifiers::NONE)]);
+    click_at(&ctx, &mut panel, 350.0, 350.0);
+    frame(&ctx, &mut panel, vec![press(Key::Delete, Modifiers::NONE)]);
+    assert_eq!(
+        panel.document().scenes()[0].items().len(),
+        1,
+        "locked: not selected, not deleted"
+    );
+    frame(
+        &ctx,
+        &mut panel,
+        vec![press(Key::Num2, Modifiers::COMMAND | Modifiers::ALT)],
+    );
+    assert!(!panel.document().scenes()[0].items()[0].locked);
+    frame(&ctx, &mut panel, vec![press(Key::Num3, Modifiers::COMMAND)]);
+    assert!(!panel.document().scenes()[0].items()[0].visible);
+    frame(
+        &ctx,
+        &mut panel,
+        vec![press(Key::Num3, Modifiers::COMMAND | Modifiers::ALT)],
+    );
+    assert!(panel.document().scenes()[0].items()[0].visible);
+}

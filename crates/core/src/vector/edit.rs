@@ -278,6 +278,66 @@ impl Scene {
         parent_in(&self.items, id, None)
     }
 
+    /// Every item of the scene, depth first, each group before its members.
+    pub fn all_ids(&self) -> Vec<ItemId> {
+        fn walk(items: &[Item], out: &mut Vec<ItemId>) {
+            for item in items {
+                out.push(item.id);
+                walk(item.children(), out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.items, &mut out);
+        out
+    }
+
+    /// Moves `id` into `parent` (the top level for `None`), so that it ends
+    /// at position `index` among that parent's members, counted from the
+    /// back. `index` past the end puts it in front.
+    ///
+    /// # Errors
+    ///
+    /// [`VectorError::UnknownItem`], [`VectorError::NotAGroup`] for a shape
+    /// as parent, [`VectorError::IntoItself`] when `parent` is `id` or one
+    /// of its members.
+    pub fn reparent(
+        &mut self,
+        id: ItemId,
+        parent: Option<ItemId>,
+        index: usize,
+    ) -> Result<(), VectorError> {
+        let old = self.parent_of(id).ok_or(VectorError::UnknownItem(id))?;
+        if let Some(target) = parent {
+            let item = self.find(id).ok_or(VectorError::UnknownItem(id))?;
+            let mut inside = vec![id];
+            fn collect(item: &Item, out: &mut Vec<ItemId>) {
+                for child in item.children() {
+                    out.push(child.id);
+                    collect(child, out);
+                }
+            }
+            collect(item, &mut inside);
+            if inside.contains(&target) {
+                return Err(VectorError::IntoItself(id));
+            }
+            match self.find(target).map(|t| &t.kind) {
+                None => return Err(VectorError::UnknownItem(target)),
+                Some(ItemKind::Shape { .. }) => return Err(VectorError::NotAGroup(target)),
+                Some(ItemKind::Group { .. }) => {}
+            }
+        }
+        let list = self.list_mut(old)?;
+        let at = list
+            .iter()
+            .position(|i| i.id == id)
+            .ok_or(VectorError::UnknownItem(id))?;
+        let item = list.remove(at);
+        let destination = self.list_mut(parent)?;
+        let index = index.min(destination.len());
+        destination.insert(index, item);
+        Ok(())
+    }
+
     /// Puts a copy of `id`, with new identifiers, just in front of it.
     /// Returns the identifier of the copy.
     ///
@@ -484,6 +544,76 @@ mod tests {
         let inner = scene.find(copy).unwrap().children()[0].id;
         assert_ne!(inner, a, "members get new identifiers");
         assert!(scene.duplicate(ItemId(999)).is_err());
+    }
+
+    #[test]
+    fn all_ids_lists_groups_before_their_members() {
+        let mut scene = Scene::new("t");
+        let a = scene.add_shape(None, "a", square(), true).unwrap();
+        let b = scene.add_shape(None, "b", square(), true).unwrap();
+        let g = scene.group(&[a]).unwrap();
+        assert_eq!(scene.all_ids(), vec![g, a, b]);
+    }
+
+    #[test]
+    fn reparent_moves_between_groups_and_orders() {
+        let mut scene = Scene::new("t");
+        let a = scene.add_shape(None, "a", square(), true).unwrap();
+        let b = scene.add_shape(None, "b", square(), true).unwrap();
+        let c = scene.add_shape(None, "c", square(), true).unwrap();
+        let g = scene.group(&[a]).unwrap();
+        scene.reparent(b, Some(g), 0).unwrap();
+        assert_eq!(
+            scene
+                .find(g)
+                .unwrap()
+                .children()
+                .iter()
+                .map(|i| i.id)
+                .collect::<Vec<_>>(),
+            vec![b, a]
+        );
+        scene.reparent(c, None, 0).unwrap();
+        assert_eq!(
+            scene.items().iter().map(|i| i.id).collect::<Vec<_>>(),
+            vec![c, g]
+        );
+        scene.reparent(a, None, 99).unwrap();
+        assert_eq!(
+            scene.items().last().unwrap().id,
+            a,
+            "past the end means in front"
+        );
+    }
+
+    #[test]
+    fn reparent_refuses_cycles_and_bad_parents() {
+        let mut scene = Scene::new("t");
+        let a = scene.add_shape(None, "a", square(), true).unwrap();
+        let b = scene.add_shape(None, "b", square(), true).unwrap();
+        let g = scene.group(&[a]).unwrap();
+        let outer = scene.group(&[g]).unwrap();
+        assert_eq!(
+            scene.reparent(outer, Some(g), 0),
+            Err(VectorError::IntoItself(outer))
+        );
+        assert_eq!(
+            scene.reparent(g, Some(g), 0),
+            Err(VectorError::IntoItself(g))
+        );
+        assert_eq!(
+            scene.reparent(b, Some(a), 0),
+            Err(VectorError::NotAGroup(a))
+        );
+        assert_eq!(
+            scene.reparent(b, Some(ItemId(99)), 0),
+            Err(VectorError::UnknownItem(ItemId(99)))
+        );
+        assert_eq!(
+            scene.reparent(ItemId(99), None, 0),
+            Err(VectorError::UnknownItem(ItemId(99)))
+        );
+        assert_eq!(scene.items().len(), 2, "nothing was lost");
     }
 
     #[test]

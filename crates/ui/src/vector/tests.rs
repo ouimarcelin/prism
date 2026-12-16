@@ -827,3 +827,220 @@ fn undoing_the_path_being_drawn_forgets_it() {
         "a new path, not a write to the old one"
     );
 }
+
+// ------------------------------------------------------------- organize
+
+use prism_core::vector::Placement;
+
+/// Three squares side by side, from back to front, and their ids.
+fn three() -> (Scene, [ItemId; 3]) {
+    let mut scene = Scene::new("t");
+    let ids: Vec<ItemId> = (0..3)
+        .map(|i| {
+            let x = i as f32 * 200.0;
+            let id = scene
+                .add_shape(None, "s", rectangle(p(x, 0.0), p(x + 100.0, 100.0)), true)
+                .unwrap();
+            scene.find_mut(id).unwrap().appearance =
+                super::editor::Style::default().appearance(true);
+            id
+        })
+        .collect();
+    (scene, [ids[0], ids[1], ids[2]])
+}
+
+fn order(scene: &Scene) -> Vec<ItemId> {
+    scene.items().iter().map(|i| i.id).collect()
+}
+
+#[test]
+fn group_and_ungroup_keep_the_selection_on_the_right_items() {
+    let (mut scene, [a, b, c]) = three();
+    let mut e = editor(Tool::Selection);
+    e.selection = vec![a, b];
+    assert!(e.group_selection(&mut scene));
+    assert_eq!(scene.items().len(), 2);
+    let group = e.selection[0];
+    assert_eq!(e.selection.len(), 1);
+    assert_eq!(scene.find(group).unwrap().children().len(), 2);
+    assert!(!e.group_selection(&mut scene), "one item is not a group");
+    assert!(e.ungroup_selection(&mut scene));
+    assert_eq!(e.selection.len(), 2);
+    assert!(e.selection.contains(&a) && e.selection.contains(&b));
+    assert_eq!(order(&scene), vec![a, b, c], "same stacking as before");
+}
+
+#[test]
+fn ungrouping_a_shape_changes_nothing() {
+    let (mut scene, [a, _, _]) = three();
+    let mut e = editor(Tool::Selection);
+    e.selection = vec![a];
+    assert!(!e.ungroup_selection(&mut scene));
+    assert_eq!(e.selection, vec![a]);
+}
+
+#[test]
+fn items_of_different_groups_cannot_be_grouped_together() {
+    let (mut scene, [a, b, c]) = three();
+    let g = scene.group(&[a, b]).unwrap();
+    let mut e = editor(Tool::Selection);
+    e.selection = vec![a, c];
+    let before = scene.clone();
+    assert!(!e.group_selection(&mut scene));
+    assert_eq!(scene, before);
+    assert!(scene.find(g).is_some());
+}
+
+#[test]
+fn order_keys_move_one_step_or_to_the_end() {
+    let (mut scene, [a, b, c]) = three();
+    let mut e = editor(Tool::Selection);
+    e.selection = vec![a];
+    assert!(e.order_selection(&mut scene, Placement::Forward));
+    assert_eq!(order(&scene), vec![b, a, c]);
+    assert!(e.order_selection(&mut scene, Placement::Front));
+    assert_eq!(order(&scene), vec![b, c, a]);
+    assert!(
+        !e.order_selection(&mut scene, Placement::Front),
+        "already there"
+    );
+    assert!(e.order_selection(&mut scene, Placement::Backward));
+    assert_eq!(order(&scene), vec![b, a, c]);
+    assert!(e.order_selection(&mut scene, Placement::Back));
+    assert_eq!(order(&scene), vec![a, b, c]);
+}
+
+#[test]
+fn ordering_several_items_keeps_their_relative_order() {
+    let (mut scene, [a, b, c]) = three();
+    let mut e = editor(Tool::Selection);
+    e.selection = vec![b, a];
+    e.order_selection(&mut scene, Placement::Front);
+    assert_eq!(order(&scene), vec![c, a, b]);
+    e.order_selection(&mut scene, Placement::Back);
+    assert_eq!(order(&scene), vec![a, b, c]);
+    e.selection = vec![a, b];
+    e.order_selection(&mut scene, Placement::Forward);
+    assert_eq!(order(&scene), vec![c, a, b]);
+    e.order_selection(&mut scene, Placement::Backward);
+    assert_eq!(order(&scene), vec![a, b, c]);
+}
+
+#[test]
+fn lock_and_hide_deselect_and_the_unlock_all_selects_what_was_locked() {
+    let (mut scene, [a, b, c]) = three();
+    let mut e = editor(Tool::Selection);
+    e.selection = vec![a];
+    assert!(e.lock_selection(&mut scene));
+    assert!(e.selection.is_empty());
+    assert!(scene.find(a).unwrap().locked);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    assert!(e.selection.is_empty(), "a locked item cannot be picked");
+    e.selection = vec![b];
+    assert!(e.hide_selection(&mut scene));
+    assert!(!scene.find(b).unwrap().visible);
+    click(&mut e, &mut scene, p(250.0, 50.0), NONE);
+    assert!(e.selection.is_empty(), "a hidden item cannot be picked");
+    assert!(e.unlock_all(&mut scene));
+    assert_eq!(e.selection, vec![a]);
+    assert!(!e.unlock_all(&mut scene), "nothing left to unlock");
+    assert!(e.show_all(&mut scene));
+    assert!(scene.find(b).unwrap().visible);
+    assert!(!e.show_all(&mut scene));
+    assert!(scene.find(c).unwrap().visible);
+}
+
+#[test]
+fn copy_paste_makes_independent_copies_in_front_and_selects_them() {
+    let (mut scene, [a, b, c]) = three();
+    let mut e = editor(Tool::Selection);
+    e.selection = vec![a, b];
+    let clip = e.copy_selection(&scene);
+    assert_eq!(clip.len(), 2);
+    assert!(e.paste(&mut scene, &clip, false));
+    assert_eq!(scene.items().len(), 5);
+    assert_eq!(e.selection.len(), 2);
+    assert!(e.selection.iter().all(|id| ![a, b, c].contains(id)));
+    assert_eq!(order(&scene)[3..], e.selection[..], "in front");
+    // The copies are not linked to the originals.
+    let copy = e.selection[0];
+    e.selection = vec![copy];
+    e.delete_items(&mut scene);
+    assert!(scene.find(a).is_some());
+    // Paste in back goes behind everything.
+    assert!(e.paste(&mut scene, &clip, true));
+    assert_eq!(order(&scene)[..2], e.selection[..]);
+    assert!(
+        !e.paste(&mut scene, &[], false),
+        "an empty clipboard pastes nothing"
+    );
+}
+
+#[test]
+fn pasting_a_group_gives_new_identifiers_to_its_members() {
+    let (mut scene, [a, b, _]) = three();
+    let g = scene.group(&[a, b]).unwrap();
+    let mut e = editor(Tool::Selection);
+    e.selection = vec![g];
+    let clip = e.copy_selection(&scene);
+    e.paste(&mut scene, &clip, false);
+    let ids = scene.all_ids();
+    let unique: std::collections::HashSet<_> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "no identifier appears twice");
+    assert_eq!(ids.len(), 7);
+}
+
+#[test]
+fn double_click_enters_a_group_and_escape_leaves_it() {
+    let (mut scene, [a, b, _]) = three();
+    let g = scene.group(&[a, b]).unwrap();
+    let mut e = editor(Tool::Selection);
+    click(&mut e, &mut scene, p(50.0, 50.0), NONE);
+    assert_eq!(e.selection, vec![g], "a click takes the whole group");
+    assert!(e.enter_group(&scene, p(50.0, 50.0)));
+    assert_eq!(e.selection, vec![a], "the member under the pointer");
+    click(&mut e, &mut scene, p(250.0, 50.0), NONE);
+    assert_eq!(
+        e.selection,
+        vec![b],
+        "inside, members are picked one by one"
+    );
+    click(&mut e, &mut scene, p(450.0, 50.0), NONE);
+    assert!(
+        e.selection.is_empty(),
+        "items outside the group are out of reach"
+    );
+    assert!(
+        !e.enter_group(&scene, p(450.0, 50.0)),
+        "a shape is not entered"
+    );
+}
+
+#[test]
+fn escape_leaves_the_group_and_selects_it() {
+    let (mut scene, [a, b, _]) = three();
+    let g = scene.group(&[a, b]).unwrap();
+    let mut e = editor(Tool::Selection);
+    assert!(e.enter_group(&scene, p(50.0, 50.0)));
+    e.key(&mut scene, EditKey::Escape, NONE);
+    assert_eq!(e.selection, vec![g]);
+    click(&mut e, &mut scene, p(450.0, 50.0), NONE);
+    assert_eq!(e.selection.len(), 1, "top level again");
+    assert!(!e.exit_group(&scene), "already at the top");
+}
+
+#[test]
+fn a_nested_group_goes_back_one_level_at_a_time() {
+    let (mut scene, [a, b, c]) = three();
+    let inner = scene.group(&[a, b]).unwrap();
+    let outer = scene.group(&[inner, c]).unwrap();
+    let mut e = editor(Tool::Selection);
+    assert!(e.enter_group(&scene, p(50.0, 50.0)));
+    assert_eq!(e.selection, vec![inner]);
+    assert!(e.enter_group(&scene, p(50.0, 50.0)));
+    assert_eq!(e.selection, vec![a]);
+    assert!(e.exit_group(&scene));
+    assert_eq!(e.selection, vec![inner]);
+    assert!(e.exit_group(&scene));
+    assert_eq!(e.selection, vec![outer]);
+}

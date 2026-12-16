@@ -5,6 +5,7 @@
 
 pub(crate) mod editor;
 pub(crate) mod hit;
+mod layers;
 mod panel;
 #[cfg(test)]
 mod tests;
