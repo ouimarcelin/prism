@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use prism_core::vector::Scene;
 use prism_core::{
     Clip, Composition, DEFAULT_SEQUENCE_RATE, FILE_EXTENSION, MediaSource, MissingMedia, Project,
     ProjectError, Slot,
@@ -22,6 +23,8 @@ const RELINK_DEPTH: usize = 8;
 #[derive(Clone, Debug)]
 pub struct Document {
     composition: Composition,
+    /// Vector scenes of the project, not yet part of the undo history.
+    scenes: Vec<Scene>,
     path: Option<PathBuf>,
     /// Content as last saved or opened, to tell unsaved changes.
     saved: Composition,
@@ -71,6 +74,7 @@ impl Document {
             saved: composition.clone(),
             history: History::new(&composition),
             composition,
+            scenes: Vec::new(),
             path: None,
             revision: 0,
         }
@@ -81,6 +85,7 @@ impl Document {
         let project = Project::load(path)?;
         let missing = project.missing_media();
         let mut document = Self::new(project.composition);
+        document.scenes = project.scenes;
         document.path = Some(path.to_path_buf());
         Ok((document, missing))
     }
@@ -105,10 +110,23 @@ impl Document {
         };
         let mut composition = self.composition.clone();
         composition.stop_all();
-        Project::new(composition).save(&path)?;
+        let mut project = Project::new(composition);
+        project.scenes = self.scenes.clone();
+        project.save(&path)?;
         self.saved = self.composition.clone();
         self.path = Some(path);
         Ok(())
+    }
+
+    /// The vector scenes of the project.
+    pub fn scenes(&self) -> &[Scene] {
+        &self.scenes
+    }
+
+    /// Replaces the vector scenes and counts it as a change for the engine.
+    pub fn set_scenes(&mut self, scenes: Vec<Scene>) {
+        self.scenes = scenes;
+        self.revision += 1;
     }
 
     /// The composition.
@@ -541,5 +559,17 @@ mod tests {
         let mut document = Document::default();
         assert!(!document.save().unwrap());
         assert_eq!(document.display_name(), "Sans titre");
+    }
+
+    #[test]
+    fn a_project_keeps_its_scenes_through_save_and_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("spectacle.prism");
+        let mut document = Document::default();
+        document.set_scenes(vec![prism_core::vector::Scene::new("Façade")]);
+        document.save_as(&path).unwrap();
+        let (reopened, _) = Document::open(&path).unwrap();
+        assert_eq!(reopened.scenes().len(), 1);
+        assert_eq!(reopened.scenes()[0].name, "Façade");
     }
 }

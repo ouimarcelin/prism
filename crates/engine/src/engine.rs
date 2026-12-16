@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use prism_audio::{AudioLevels, VoiceCommand};
 use prism_clock::BeatClock;
+use prism_core::vector::Scene;
 use prism_core::{Composition, Effect, GroupId, LayerId, Resolution, ScreenId, Slot, Unit};
 use prism_fx::{EffectChain, EffectRenderer, FrameTime};
 
@@ -17,7 +18,7 @@ use crate::previews::GeneratorPreviews;
 use crate::slot_preview::SlotPreview;
 use prism_render::{
     Compositor, FrameUploader, Gpu, LayerInput, ScreenTarget, SimulatedScreen, SimulationRenderer,
-    StageRenderer, Transition, WORKING_FORMAT, solid_color_texture, wgpu,
+    StageRenderer, Transition, VectorRenderer, WORKING_FORMAT, solid_color_texture, wgpu,
 };
 
 use crate::lighting::LightingOutput;
@@ -69,6 +70,13 @@ pub enum Command {
     /// still triggered; [`prism_core::Layer::trigger_count`] tells the engine
     /// to restart a clip triggered again.
     SetComposition(Box<Composition>),
+    /// Replaces the vector scenes of the project. A scene shown stays shown
+    /// when it still exists.
+    SetScenes(Vec<Scene>),
+    /// Shows the scene at this index in place of the composition, or the
+    /// composition again for `None`. An index past the last scene counts as
+    /// `None`.
+    ShowScene(Option<usize>),
     /// Moves the playhead of a layer; `hold` keeps it there (scratching)
     /// until [`Command::Release`].
     Seek {
@@ -133,6 +141,8 @@ impl std::fmt::Debug for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SetComposition(_) => f.write_str("SetComposition"),
+            Self::SetScenes(scenes) => write!(f, "SetScenes({})", scenes.len()),
+            Self::ShowScene(index) => write!(f, "ShowScene({index:?})"),
             Self::Seek {
                 layer,
                 position,
@@ -341,6 +351,11 @@ struct Stats {
 pub struct EngineState {
     gpu: Arc<Gpu>,
     composition: Composition,
+    /// Vector scenes of the project.
+    scenes: Vec<Scene>,
+    /// Scene drawn in place of the composition.
+    shown: Option<usize>,
+    vector: VectorRenderer,
     layers: Vec<LayerRuntime>,
     compositor: Compositor,
     uploader: FrameUploader,
@@ -384,6 +399,7 @@ pub struct EngineState {
 impl EngineState {
     /// Prepares the GPU resources to play `composition`.
     pub fn new(gpu: Arc<Gpu>, composition: Composition) -> Self {
+        let gpu_for_vector = Arc::clone(&gpu);
         let resolution = composition.resolution();
         let compositor = Compositor::new(&gpu.device, resolution);
         let uploader = FrameUploader::new(&gpu.device, &gpu.queue);
@@ -400,6 +416,9 @@ impl EngineState {
         let mut state = Self {
             gpu,
             composition: Composition::default(),
+            scenes: Vec::new(),
+            shown: None,
+            vector: VectorRenderer::new(&gpu_for_vector),
             layers: Vec::new(),
             compositor,
             uploader,
@@ -466,10 +485,42 @@ impl EngineState {
         Arc::clone(&self.audio)
     }
 
+    /// Replaces the vector scenes. The scene shown stays shown while it
+    /// exists.
+    pub fn set_scenes(&mut self, scenes: Vec<Scene>) {
+        self.scenes = scenes;
+        self.show_scene(self.shown);
+    }
+
+    /// Shows the scene at `index` from the next frame, or the composition
+    /// again for `None`. An index past the last scene counts as `None`.
+    pub fn show_scene(&mut self, index: Option<usize>) {
+        self.shown = index.filter(|&i| i < self.scenes.len());
+        self.follow_resolution();
+    }
+
+    /// Index of the scene shown in place of the composition.
+    pub fn shown_scene(&self) -> Option<usize> {
+        self.shown
+    }
+
+    /// Size of the program image: the scene's when one is shown, else the
+    /// composition's.
+    fn follow_resolution(&mut self) {
+        let resolution = self
+            .shown
+            .and_then(|index| self.scenes.get(index))
+            .map_or_else(|| self.composition.resolution(), |scene| scene.resolution);
+        if resolution != self.program.resolution() {
+            self.compositor.resize(resolution);
+            self.program = Arc::new(ProgramOutput::new(&self.gpu.device, resolution));
+        }
+    }
+
     /// Plays `composition` from the next frame.
     pub fn set_composition(&mut self, composition: Composition) {
         let resolution = composition.resolution();
-        if resolution != self.program.resolution() {
+        if self.shown.is_none() && resolution != self.program.resolution() {
             self.compositor.resize(resolution);
             self.program = Arc::new(ProgramOutput::new(&self.gpu.device, resolution));
         }
@@ -488,6 +539,8 @@ impl EngineState {
     pub fn apply(&mut self, command: Command) {
         match command {
             Command::SetComposition(composition) => self.set_composition(*composition),
+            Command::SetScenes(scenes) => self.set_scenes(scenes),
+            Command::ShowScene(index) => self.show_scene(index),
             Command::Seek {
                 layer,
                 position,
@@ -924,11 +977,25 @@ impl EngineState {
                 None => inputs.extend(layers[range].iter().map(|(_, input)| *input)),
             }
         }
-        let destination = mix.as_ref().map_or(&self.program.view, |(_, view)| view);
-        self.compositor
-            .encode(&gpu.device, &gpu.queue, &mut encoder, &inputs, destination);
-        drop(inputs);
-        if let Some((_, view)) = &mix {
+        let shown = self.shown.and_then(|index| self.scenes.get(index));
+        if let Some(scene) = shown {
+            // A vector scene replaces the mix of the grid.
+            drop(inputs);
+            self.vector.encode(
+                &gpu.device,
+                &gpu.queue,
+                &mut encoder,
+                scene,
+                &self.program.view,
+                resolution,
+            );
+        } else {
+            let destination = mix.as_ref().map_or(&self.program.view, |(_, view)| view);
+            self.compositor
+                .encode(&gpu.device, &gpu.queue, &mut encoder, &inputs, destination);
+            drop(inputs);
+        }
+        if let (Some((_, view)), None) = (&mix, shown) {
             // Envelopes of the composition start at the last launch.
             let mut time = time;
             if let Some((beat, seconds)) = self
@@ -1331,6 +1398,17 @@ impl Engine {
     /// Plays `composition` from the next frame.
     pub fn set_composition(&self, composition: Composition) {
         self.send(Command::SetComposition(Box::new(composition)));
+    }
+
+    /// Replaces the vector scenes of the project.
+    pub fn set_scenes(&self, scenes: Vec<Scene>) {
+        self.send(Command::SetScenes(scenes));
+    }
+
+    /// Shows a vector scene in place of the composition, or the composition
+    /// again for `None`.
+    pub fn show_scene(&self, index: Option<usize>) {
+        self.send(Command::ShowScene(index));
     }
 
     /// State after the last frame.

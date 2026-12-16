@@ -18,6 +18,7 @@ mod plan;
 pub mod reference;
 mod simulation;
 mod stage;
+mod vector;
 mod video;
 
 pub use compositor::{Compositor, LayerInput, Transition};
@@ -29,5 +30,8 @@ pub use pixels::PixelSampler;
 pub use plan::{LayerPlan, plan_layers};
 pub use simulation::{SimulatedScreen, SimulationRenderer};
 pub use stage::{ScreenTarget, SliceVertex, StageRenderer, perspective_weights, slice_vertices};
+pub use vector::{
+    Draw, Mesh, MeshCache, VectorRenderer, Vertex, draw_list, fill_mesh, stroke_mesh,
+};
 pub use video::{FrameUploader, UploadError, VideoTexture};
 pub use wgpu;

@@ -526,6 +526,9 @@ impl Running {
         let control = ControlWindow::new(&gpu, window, surface)?;
         let document = panel.document();
         let engine = Engine::start(Arc::clone(&gpu), document.composition().clone())?;
+        // The first vector scene of the project shows in place of the grid.
+        engine.set_scenes(document.scenes().to_vec());
+        engine.show_scene((!document.scenes().is_empty()).then_some(0));
         let mut running = Self {
             engine,
             gpu,
@@ -946,6 +949,7 @@ impl App {
             running
                 .engine
                 .set_composition(document.composition().clone());
+            running.engine.set_scenes(document.scenes().to_vec());
             running.sent_revision = document.revision();
         }
         let title = self.panel.title();
