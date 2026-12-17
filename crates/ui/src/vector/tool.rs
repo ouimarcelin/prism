@@ -29,6 +29,7 @@ pub(crate) enum Tool {
 
 impl Tool {
     /// Every tool, in the order of the toolbox.
+    #[cfg(test)]
     pub(crate) const ALL: [Self; 10] = [
         Self::Selection,
         Self::Direct,
@@ -56,22 +57,6 @@ impl Tool {
             Key::Minus => Some(Self::DeleteAnchor),
             Key::C if shift => Some(Self::ConvertAnchor),
             _ => None,
-        }
-    }
-
-    /// Short label of the toolbox button.
-    pub(crate) fn glyph(self) -> &'static str {
-        match self {
-            Self::Selection => "V",
-            Self::Direct => "A",
-            Self::Pen => "P",
-            Self::AddAnchor => "+",
-            Self::DeleteAnchor => "−",
-            Self::ConvertAnchor => "⇧C",
-            Self::Rectangle => "M",
-            Self::Ellipse => "L",
-            Self::Hand => "H",
-            Self::Zoom => "Z",
         }
     }
 
@@ -128,9 +113,9 @@ mod tests {
     }
 
     #[test]
-    fn every_tool_has_a_glyph_and_a_name() {
+    fn every_tool_has_a_name() {
         for tool in Tool::ALL {
-            assert!(!tool.glyph().is_empty() && !tool.name().is_empty());
+            assert!(!tool.name().is_empty());
         }
     }
 }

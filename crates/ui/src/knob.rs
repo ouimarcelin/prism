@@ -127,7 +127,7 @@ fn paint(ui: &Ui, response: &Response, rect: egui::Rect, value: f32, label: &str
     let radius = DIAL / 2.0 - 4.0;
     let enabled = ui.is_enabled();
     let active = enabled && (response.hovered() || response.dragged());
-    painter.circle_filled(center, DIAL / 2.0 - 7.0, palette.bg_secondary);
+    painter.circle_filled(center, DIAL / 2.0 - 5.0, palette.bg_secondary);
     painter.add(Shape::line(
         arc(center, radius, 0.0, 1.0),
         Stroke::new(3.0, palette.bg_tertiary),
@@ -146,30 +146,31 @@ fn paint(ui: &Ui, response: &Response, rect: egui::Rect, value: f32, label: &str
     let angle = ARC_START + ARC_SWEEP * value;
     let dir = vec2(angle.cos(), angle.sin());
     painter.line_segment(
-        [center + dir * (radius - 9.0), center + dir * (radius - 3.0)],
-        Stroke::new(2.0, palette.text),
+        [center + dir * 3.0, center + dir * (radius - 5.0)],
+        Stroke::new(
+            2.0,
+            if enabled {
+                palette.text
+            } else {
+                palette.text_tertiary
+            },
+        ),
     );
     if response.has_focus() {
-        painter.circle_stroke(center, DIAL / 2.0, Stroke::new(1.0, palette.brand));
+        painter.circle_stroke(center, DIAL / 2.0, Stroke::new(1.5, palette.brand_text));
     }
-    let text = if enabled {
-        palette.text
+    // The value replaces the label while the knob is touched.
+    let (text, color) = if active {
+        (format!("{value:.2}"), palette.text)
     } else {
-        palette.text_tertiary
+        (label.to_owned(), palette.text_secondary)
     };
-    painter.text(
-        center,
-        Align2::CENTER_CENTER,
-        format!("{value:.2}"),
-        FontId::proportional(10.5),
-        text,
-    );
     painter.text(
         pos2(center.x, rect.bottom() - 1.0),
         Align2::CENTER_BOTTOM,
-        label,
+        text,
         FontId::proportional(11.0),
-        palette.text_secondary,
+        color,
     );
 }
 

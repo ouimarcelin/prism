@@ -125,13 +125,14 @@ pub(crate) fn scenes_bar(
                 });
             });
         ui.separator();
-        if ui.button("+").on_hover_text("Nouvelle scène").clicked() {
+        use super::icons::{Glyph, icon_button};
+        if icon_button(ui, Glyph::Plus, "Nouvelle scène", true).clicked() {
             *current = add_scene(scenes, *current);
             picked.edited = true;
             picked.recall = Some(*current);
             picked.fresh = true;
         }
-        if ui.button("⧉").on_hover_text("Dupliquer la scène").clicked()
+        if icon_button(ui, Glyph::Duplicate, "Dupliquer la scène", true).clicked()
             && let Some(at) = duplicate_scene(scenes, *current)
         {
             *current = at;
@@ -139,10 +140,7 @@ pub(crate) fn scenes_bar(
             picked.recall = Some(at);
             picked.fresh = true;
         }
-        if ui
-            .add_enabled(scenes.len() > 1, egui::Button::new("−"))
-            .on_hover_text("Supprimer la scène")
-            .clicked()
+        if icon_button(ui, Glyph::Minus, "Supprimer la scène", scenes.len() > 1).clicked()
             && let Some(at) = delete_scene(scenes, *current)
         {
             *current = at;
@@ -150,18 +148,24 @@ pub(crate) fn scenes_bar(
             picked.recall = Some(at);
             picked.fresh = true;
         }
-        if ui
-            .add_enabled(*current > 0, egui::Button::new("◀"))
-            .on_hover_text("Avancer la scène dans la liste")
-            .clicked()
+        if icon_button(
+            ui,
+            Glyph::Left,
+            "Avancer la scène dans la liste",
+            *current > 0,
+        )
+        .clicked()
         {
             *current = move_scene(scenes, *current, *current - 1);
             picked.edited = true;
         }
-        if ui
-            .add_enabled(*current + 1 < scenes.len(), egui::Button::new("▶"))
-            .on_hover_text("Reculer la scène dans la liste")
-            .clicked()
+        if icon_button(
+            ui,
+            Glyph::Right,
+            "Reculer la scène dans la liste",
+            *current + 1 < scenes.len(),
+        )
+        .clicked()
         {
             *current = move_scene(scenes, *current, *current + 1);
             picked.edited = true;

@@ -5,6 +5,10 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 
 ## [Non publié]
 
+### Modifié
+
+- Refonte graphique (ADR 0062) : outils et boutons de la barre de scènes en icônes vectorielles, contrastes de texte conformes à WCAG AA (testés), potards plus lisibles, message de scène vide, taille et zoom du dessin affichés.
+
 ### Supprimé
 
 - Modèle de grille (ADR 0061) : colonnes, couches, groupes, clips, crossfader et préréglages retirés de `core`, du rendu, du moteur, du contrôle et de l'interface. Format de projet 3 : les projets v2 s'ouvrent, la grille est ignorée. Cibles MIDI/OSC/repères sur la grille abandonnées ; il reste scènes, effets, tap et resync. Son des médias dans les scènes et macros mappables en MIDI : reportés.

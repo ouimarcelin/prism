@@ -236,16 +236,78 @@ impl Workspace {
     }
 }
 
-/// The toolbox, one button per tool.
+/// Groups of the toolbox, split by a thin line.
+const TOOL_GROUPS: [&[Tool]; 4] = [
+    &[Tool::Selection, Tool::Direct],
+    &[
+        Tool::Pen,
+        Tool::AddAnchor,
+        Tool::DeleteAnchor,
+        Tool::ConvertAnchor,
+    ],
+    &[Tool::Rectangle, Tool::Ellipse],
+    &[Tool::Hand, Tool::Zoom],
+];
+
+/// The toolbox: one icon button per tool, in groups.
 pub(crate) fn toolbox(ui: &mut egui::Ui, workspace: &mut Workspace) {
-    ui.spacing_mut().item_spacing = Vec2::splat(4.0);
-    for tool in Tool::ALL {
-        let selected = workspace.editor.tool == tool;
-        let button = egui::Button::new(egui::RichText::new(tool.glyph()).monospace())
-            .selected(selected)
-            .min_size(Vec2::splat(32.0));
-        if ui.add(button).on_hover_text(tool.name()).clicked() {
-            workspace.editor.tool = tool;
+    let palette = crate::theme::palette(ui);
+    ui.spacing_mut().item_spacing = Vec2::splat(crate::theme::SPACE_1);
+    for (index, group) in TOOL_GROUPS.iter().enumerate() {
+        if index > 0 {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(32.0, 9.0), Sense::hover());
+            ui.painter().hline(
+                rect.x_range().shrink(6.0),
+                rect.center().y,
+                egui::Stroke::new(1.0, palette.border),
+            );
+        }
+        for tool in *group {
+            let selected = workspace.editor.tool == *tool;
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::RadioButton,
+                    ui.is_enabled(),
+                    selected,
+                    tool.name(),
+                )
+            });
+            if ui.is_rect_visible(rect) {
+                let fill = if selected {
+                    palette.brand
+                } else if response.is_pointer_button_down_on() {
+                    palette.bg_strong
+                } else if response.hovered() {
+                    palette.bg_tertiary
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
+                ui.painter().rect_filled(rect, crate::theme::RADIUS, fill);
+                let color = if selected || response.hovered() {
+                    palette.text
+                } else {
+                    palette.text_secondary
+                };
+                super::icons::paint(
+                    ui.painter(),
+                    *tool,
+                    rect.shrink(6.0),
+                    color,
+                    if selected { palette.brand } else { palette.bg },
+                );
+                if response.has_focus() {
+                    ui.painter().rect_stroke(
+                        rect,
+                        crate::theme::RADIUS,
+                        egui::Stroke::new(1.5, palette.brand_text),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+            }
+            if response.on_hover_text(tool.name()).clicked() {
+                workspace.editor.tool = *tool;
+            }
         }
     }
 }
@@ -328,6 +390,44 @@ pub(crate) fn canvas(
         egui::StrokeKind::Outside,
     );
     paint_overlay(&painter.with_clip_rect(rect), origin, workspace, scene);
+    let palette = crate::theme::palette(ui);
+    if scene.items().is_empty() {
+        let lines = [
+            ("Scène vide", true),
+            (
+                "Dessinez avec la plume (P), un rectangle (M) ou une ellipse (L),",
+                false,
+            ),
+            ("ou déposez une vidéo ou une image ici.", false),
+        ];
+        for (index, (line, title)) in lines.iter().enumerate() {
+            painter.text(
+                board.center() + egui::vec2(0.0, (index as f32 - 1.0) * 18.0),
+                egui::Align2::CENTER_CENTER,
+                *line,
+                egui::FontId::proportional(if *title { 14.0 } else { 12.0 }),
+                if *title {
+                    palette.text
+                } else {
+                    palette.text_secondary
+                },
+            );
+        }
+    }
+    // Size, rate and zoom of the drawing, in a corner of the work plane.
+    painter.text(
+        rect.left_bottom() + egui::vec2(8.0, -6.0),
+        egui::Align2::LEFT_BOTTOM,
+        format!(
+            "{} × {} · {} i/s · {:.0} %",
+            scene.resolution.width,
+            scene.resolution.height,
+            scene.frame_rate.numerator / scene.frame_rate.denominator.max(1),
+            workspace.editor.view.zoom * 100.0
+        ),
+        egui::FontId::proportional(10.0),
+        palette.text_tertiary,
+    );
 
     if response.hovered() {
         ui.ctx().set_cursor_icon(match workspace.editor.tool {

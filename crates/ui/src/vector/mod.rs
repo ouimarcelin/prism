@@ -6,6 +6,7 @@
 pub(crate) mod editor;
 mod effects;
 pub(crate) mod hit;
+pub(crate) mod icons;
 pub(crate) mod import;
 mod layers;
 mod macros;
