@@ -1,20 +1,10 @@
 //! Windows and confirmations over the control window.
 
 use egui::RichText;
-use prism_core::{FrameRate, Resolution};
 
 use crate::panel::ControlPanel;
 use crate::shortcuts::SHORTCUT_HELP;
 use crate::theme::Emphasis;
-
-const RESOLUTIONS: [(u32, u32); 5] = [
-    (1280, 720),
-    (1920, 1080),
-    (2560, 1440),
-    (3840, 2160),
-    (1080, 1920),
-];
-const FRAME_RATES: [u32; 5] = [24, 25, 30, 50, 60];
 
 impl ControlPanel {
     pub(crate) fn dialogs(&mut self, ctx: &egui::Context) {
@@ -144,67 +134,10 @@ impl ControlPanel {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .default_width(400.0)
             .show(ctx, |ui| {
-                let Some(scene) = self.document.scenes_mut().get_mut(index) else {
-                    ui.label("Aucune scène.");
-                    return;
-                };
-                egui::Grid::new("scene settings")
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.label("Nom");
-                        ui.text_edit_singleline(&mut scene.name);
-                        ui.end_row();
-
-                        ui.label("Résolution");
-                        let current = scene.resolution;
-                        ui.horizontal(|ui| {
-                            let mut width = current.width;
-                            let mut height = current.height;
-                            ui.add(
-                                egui::DragValue::new(&mut width)
-                                    .range(16..=prism_core::MAX_DIMENSION),
-                            );
-                            ui.label("×");
-                            ui.add(
-                                egui::DragValue::new(&mut height)
-                                    .range(16..=prism_core::MAX_DIMENSION),
-                            );
-                            egui::ComboBox::from_id_salt("resolution presets")
-                                .selected_text("Préréglages")
-                                .show_ui(ui, |ui| {
-                                    for (w, h) in RESOLUTIONS {
-                                        if ui
-                                            .selectable_label(false, format!("{w} × {h}"))
-                                            .clicked()
-                                        {
-                                            (width, height) = (w, h);
-                                        }
-                                    }
-                                });
-                            scene.resolution = Resolution { width, height };
-                        });
-                        ui.end_row();
-
-                        ui.label("Images par seconde");
-                        let current = scene.frame_rate;
-                        ui.horizontal(|ui| {
-                            for fps in FRAME_RATES {
-                                let rate = FrameRate {
-                                    numerator: fps,
-                                    denominator: 1,
-                                };
-                                if ui
-                                    .selectable_label(current == rate, fps.to_string())
-                                    .clicked()
-                                {
-                                    scene.frame_rate = rate;
-                                }
-                            }
-                        });
-                        ui.end_row();
-                    });
+                ui.set_width(380.0);
+                crate::scene_settings::scene_settings(ui, self.document.scenes_mut(), index);
             });
         if self.document.scenes() != before {
             self.document.commit_scenes(&before, false);
