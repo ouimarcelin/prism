@@ -450,8 +450,17 @@ pub(crate) fn canvas(
             ),
         ),
     );
-    painter.rect_filled(rect, 0.0, Color32::from_gray(38));
-    painter.rect_filled(board, 0.0, Color32::from_gray(10));
+    let palette = crate::theme::palette(ui);
+    painter.rect_filled(rect, 0.0, palette.canvas);
+    // A soft shadow under the board lifts it off the plane.
+    for (grow, alpha) in [(10.0, 10), (6.0, 14), (3.0, 20)] {
+        painter.rect_filled(
+            board.expand(grow).translate(Vec2::new(0.0, 2.0)),
+            4.0 + grow,
+            Color32::from_black_alpha(alpha),
+        );
+    }
+    painter.rect_filled(board, 0.0, Color32::BLACK);
     if let Some((texture, _)) = preview {
         painter.image(
             texture,
@@ -463,49 +472,25 @@ pub(crate) fn canvas(
     painter.rect_stroke(
         board,
         0.0,
-        Stroke::new(1.0, Color32::from_gray(90)),
+        Stroke::new(1.0, palette.border),
         egui::StrokeKind::Outside,
     );
     let alt = ui.input(|i| i.modifiers.alt);
     paint_overlay(&painter.with_clip_rect(rect), origin, workspace, scene, alt);
-    let palette = crate::theme::palette(ui);
-    if scene.items().is_empty() {
-        let lines = [
-            ("Scène vide", true),
-            (
-                "Dessinez avec la plume (P), un rectangle (M) ou une ellipse (L),",
-                false,
-            ),
-            ("ou déposez une vidéo ou une image ici.", false),
-        ];
-        for (index, (line, title)) in lines.iter().enumerate() {
-            painter.text(
-                board.center() + egui::vec2(0.0, (index as f32 - 1.0) * 18.0),
-                egui::Align2::CENTER_CENTER,
-                *line,
-                egui::FontId::proportional(if *title { 14.0 } else { 12.0 }),
-                if *title {
-                    palette.text
-                } else {
-                    palette.text_secondary
-                },
-            );
-        }
-    }
-    // Size, rate and zoom of the drawing, in a corner of the work plane.
+    // Size and rate of the drawing, in a corner of the work plane.
     painter.text(
-        rect.left_bottom() + egui::vec2(8.0, -6.0),
+        rect.left_bottom() + egui::vec2(10.0, -8.0),
         egui::Align2::LEFT_BOTTOM,
         format!(
-            "{} × {} · {} i/s · {:.0} %",
+            "{} × {} · {} i/s",
             scene.resolution.width,
             scene.resolution.height,
             scene.frame_rate.numerator / scene.frame_rate.denominator.max(1),
-            workspace.editor.view.zoom * 100.0
         ),
-        egui::FontId::proportional(10.0),
+        egui::FontId::proportional(crate::theme::SIZE_BODY),
         palette.text_tertiary,
     );
+    zoom_bar(ui, workspace, scene, rect);
 
     if response.hovered() {
         let pen_edit = workspace.hover.is_some_and(|at| {
@@ -524,6 +509,86 @@ pub(crate) fn canvas(
         });
     }
     rect
+}
+
+/// The zoom of the work plane, in the bottom right corner: less, the zoom
+/// (a click puts it at 100 %), more, and fit to the window.
+fn zoom_bar(ui: &mut egui::Ui, workspace: &mut Workspace, scene: &Scene, canvas: Rect) {
+    use egui::{Align2, FontId, StrokeKind};
+    let palette = crate::theme::palette(ui);
+    let font = FontId::proportional(crate::theme::SIZE_BODY);
+    let height = 24.0;
+    let cells = [("−", 24.0), ("", 52.0), ("+", 24.0), ("Ajuster", 58.0)];
+    let width: f32 = cells.iter().map(|(_, w)| w).sum();
+    let bar = Rect::from_min_size(
+        pos2(
+            canvas.right() - width - 10.0,
+            canvas.bottom() - height - 8.0,
+        ),
+        Vec2::new(width, height),
+    );
+    ui.painter()
+        .rect_filled(bar, crate::theme::RADIUS, palette.bg.gamma_multiply(0.92));
+    ui.painter().rect_stroke(
+        bar,
+        crate::theme::RADIUS,
+        Stroke::new(1.0, palette.border),
+        StrokeKind::Inside,
+    );
+    let zoom = workspace.editor.view.zoom;
+    let mut left = bar.left();
+    for (index, (label, cell_width)) in cells.iter().enumerate() {
+        let rect = Rect::from_min_size(pos2(left, bar.top()), Vec2::new(*cell_width, height));
+        left += cell_width;
+        let name = match index {
+            0 => "Réduire".to_owned(),
+            1 => "Zoom à 100 %".to_owned(),
+            2 => "Agrandir".to_owned(),
+            _ => "Ajuster à la fenêtre (0)".to_owned(),
+        };
+        let response = ui.interact(rect, ui.id().with(("zoom-bar", index)), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.clone())
+        });
+        if response.hovered() {
+            ui.painter()
+                .rect_filled(rect.shrink(2.0), 3.0, palette.bg_tertiary);
+        }
+        let text = if index == 1 {
+            format!("{:.0} %", zoom * 100.0)
+        } else {
+            (*label).to_owned()
+        };
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            text,
+            font.clone(),
+            if index == 1 {
+                palette.text_secondary
+            } else {
+                palette.text
+            },
+        );
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                3.0,
+                Stroke::new(1.5, palette.brand_text),
+                StrokeKind::Inside,
+            );
+        }
+        let response = response.on_hover_text(name);
+        if response.clicked() {
+            let view = &mut workspace.editor.view;
+            match index {
+                0 => view.zoom_at(canvas.min, canvas.center(), 0.8),
+                1 => view.zoom_at(canvas.min, canvas.center(), 1.0 / zoom),
+                2 => view.zoom_at(canvas.min, canvas.center(), 1.25),
+                _ => workspace.fit(canvas, scene),
+            }
+        }
+    }
 }
 
 fn paint_overlay(

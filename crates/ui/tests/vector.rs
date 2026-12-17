@@ -400,3 +400,77 @@ fn a_cue_recalls_its_scene_when_the_timecode_passes_it() {
     let actions = frame(&ctx, &mut panel, Vec::new());
     assert!(shown(&actions).contains(&Some(1)), "{actions:?}");
 }
+
+/// Every text drawn in a frame, with where its middle is.
+fn texts(
+    ctx: &egui::Context,
+    panel: &mut ControlPanel,
+    events: Vec<Event>,
+) -> Vec<(String, egui::Pos2)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+        match shape {
+            egui::Shape::Text(text) => out.push((
+                text.galley.text().to_owned(),
+                text.pos + text.galley.size() / 2.0,
+            )),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let status = EngineStatus::default();
+    let info = FrameInfo {
+        status: &status,
+        preview: None,
+        screens: &[],
+        output_screens: &[],
+        audio: Default::default(),
+        midi: Default::default(),
+    };
+    let raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))),
+        events,
+        ..RawInput::default()
+    };
+    let output = ctx.run_ui(raw, |ui| {
+        panel.ui(ui, &info);
+    });
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, &mut out);
+    }
+    out
+}
+
+#[test]
+fn an_empty_scene_leaves_the_work_plane_bare() {
+    let (ctx, mut panel) = start();
+    let shown = texts(&ctx, &mut panel, Vec::new());
+    assert!(
+        shown
+            .iter()
+            .all(|(text, _)| !text.contains("Scène vide") && !text.contains("déposez")),
+        "no help text over the plane"
+    );
+}
+
+#[test]
+fn clicking_the_zoom_of_the_work_plane_puts_it_at_100_percent() {
+    let (ctx, mut panel) = start();
+    let shown = texts(&ctx, &mut panel, Vec::new());
+    let (_, at) = shown
+        .iter()
+        .find(|(text, _)| {
+            text.ends_with(" %")
+                && text != "100 %"
+                && text.len() <= 5
+                && text.chars().next().is_some_and(|c| c.is_ascii_digit())
+                && text != "0 %"
+        })
+        .cloned()
+        .expect("the zoom is shown");
+    frame(&ctx, &mut panel, vec![moved(at.x, at.y)]);
+    frame(&ctx, &mut panel, vec![button(at.x, at.y, true)]);
+    frame(&ctx, &mut panel, vec![button(at.x, at.y, false)]);
+    let after = texts(&ctx, &mut panel, Vec::new());
+    assert!(after.iter().any(|(text, _)| text == "100 %"));
+}
