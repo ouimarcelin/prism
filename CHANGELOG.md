@@ -7,6 +7,7 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 
 ### Modifié
 
+- Panneau de droite, seconde passe (ADR 0063) : Calques avec mode de fusion et opacité en tête, miniatures des tracés, colonnes œil et cadenas, barre d'actions (grouper, dégrouper, dupliquer, avancer, reculer, supprimer), filtre par nom et hauteur de liste réglable ; Apparence avec résumé, échange fond / contour, bouts, coins et tirets du contour (l'opacité passe dans Calques) ; États en pastilles ; effets de la scène avec œil de pause et corbeille ; nombre d'éléments dans les en-têtes de section.
 - Refonte graphique (ADR 0062) : outils et boutons de la barre de scènes en icônes vectorielles, contrastes de texte conformes à WCAG AA (testés), potards plus lisibles, message de scène vide, taille et zoom du dessin affichés.
 - Panneau de droite façon Illustrator / Photoshop : sections repliables (Calques, Apparence, États, Effets de la scène) avec en-tête pleine largeur, état ouvert/fermé mémorisé, colonne d'étiquettes alignée, largeur bornée entre 260 et 480 points.
 

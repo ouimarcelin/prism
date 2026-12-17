@@ -2,8 +2,8 @@
 //! the pointer, and the panel of the look of the selection.
 
 use egui::{Color32, CursorIcon, Key, Pos2, Rect, Sense, Stroke, Vec2, pos2};
-use prism_core::vector::{Bounds, Item, ItemId, ItemKind, Paint, Placement, Pos, Scene, flatten};
-use prism_core::{Resolution, Unit};
+use prism_core::Resolution;
+use prism_core::vector::{Bounds, Item, ItemId, ItemKind, Placement, Pos, Scene, flatten};
 
 use super::editor::{EditKey, Editor, Mods};
 use super::tool::Tool;
@@ -556,114 +556,4 @@ fn paint_bounds(painter: &egui::Painter, origin: Pos2, view: &super::view::View,
             egui::StrokeKind::Middle,
         );
     }
-}
-
-/// The panel of the look: fill, outline and opacity of the selection, or
-/// the colours of the next shapes when nothing is selected.
-pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, scene: &mut Scene) {
-    let editor = &mut workspace.editor;
-    let ids: Vec<ItemId> = editor
-        .selection
-        .iter()
-        .copied()
-        .filter(|id| scene.find(*id).is_some())
-        .collect();
-    let Some(first) = ids.first().copied() else {
-        ui.label(egui::RichText::new("Prochaines formes").weak());
-        style_editor(
-            ui,
-            &mut editor.style.fill,
-            &mut editor.style.stroke,
-            &mut editor.style.width,
-        );
-        return;
-    };
-    let Some(item) = scene.find(first) else {
-        return;
-    };
-    let group = matches!(item.kind, ItemKind::Group { .. });
-    let state = item.appearance.active_state();
-    let (mut fill, mut stroke) = (state.fill.clone(), state.stroke.clone());
-    let (before_fill, before_stroke) = (fill.clone(), stroke.clone());
-    let mut width = item.appearance.stroke_style.width;
-    let before_width = width;
-    if group {
-        ui.label(
-            egui::RichText::new("Le fond et le contour d'un groupe remplacent ceux de ses membres")
-                .weak(),
-        );
-    }
-    super::paint::paint_editor(ui, "fill", "Fond", &mut fill);
-    super::paint::paint_editor(ui, "stroke", "Contour", &mut stroke);
-    ui.horizontal(|ui| {
-        super::section::property_label(ui, "Épaisseur");
-        ui.add(
-            egui::DragValue::new(&mut width)
-                .range(0.0..=400.0)
-                .speed(0.5),
-        );
-    });
-    let mut opacity = item.opacity.get();
-    let before_opacity = opacity;
-    ui.horizontal(|ui| {
-        super::section::property_label(ui, "Opacité");
-        ui.add(egui::Slider::new(&mut opacity, 0.0..=1.0));
-    });
-    for id in ids {
-        let Some(item) = scene.find_mut(id) else {
-            continue;
-        };
-        if fill != before_fill {
-            item.appearance.active_state_mut().fill = fill.clone();
-        }
-        if stroke != before_stroke {
-            item.appearance.active_state_mut().stroke = stroke.clone();
-        }
-        if width != before_width {
-            item.appearance.stroke_style.width = width;
-        }
-        if opacity != before_opacity {
-            item.opacity = Unit::new(opacity);
-        }
-    }
-    // The next shapes look like the one just edited, when it is a colour.
-    if let Some(Paint::Solid { color }) = &fill {
-        editor.style.fill = Some(*color);
-    }
-    if let Some(Paint::Solid { color }) = &stroke {
-        editor.style.stroke = Some(*color);
-    }
-}
-
-fn style_editor(
-    ui: &mut egui::Ui,
-    fill: &mut Option<[f32; 4]>,
-    stroke: &mut Option<[f32; 4]>,
-    width: &mut f32,
-) {
-    for (label, paint) in [("Fond", &mut *fill), ("Contour", &mut *stroke)] {
-        ui.horizontal(|ui| {
-            let mut on = paint.is_some();
-            if ui.checkbox(&mut on, label).changed() {
-                *paint = on.then_some([1.0, 1.0, 1.0, 1.0]);
-            }
-            if let Some(color) = paint {
-                let [r, g, b, a] = color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
-                let mut shown = Color32::from_rgba_unmultiplied(r, g, b, a);
-                if egui::color_picker::color_edit_button_srgba(
-                    ui,
-                    &mut shown,
-                    egui::color_picker::Alpha::OnlyBlend,
-                )
-                .changed()
-                {
-                    *color = shown.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
-                }
-            }
-        });
-    }
-    ui.horizontal(|ui| {
-        ui.label("Épaisseur");
-        ui.add(egui::DragValue::new(width).range(0.0..=400.0).speed(0.5));
-    });
 }

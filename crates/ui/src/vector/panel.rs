@@ -55,11 +55,17 @@ impl ControlPanel {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
-                        super::section::section(ui, "layers", "Calques", true, |ui| {
+                        let count = scene.all_ids().len();
+                        let meta = if count == 0 {
+                            String::new()
+                        } else {
+                            count.to_string()
+                        };
+                        super::section::section_with(ui, "layers", "Calques", &meta, true, |ui| {
                             super::layers::layers_panel(ui, &mut self.workspace, scene);
                         });
                         super::section::section(ui, "appearance", "Apparence", true, |ui| {
-                            super::workspace::appearance_panel(ui, &mut self.workspace, scene);
+                            super::appearance::appearance_panel(ui, &mut self.workspace, scene);
                         });
                         let ids: Vec<_> = self.workspace.editor.selection.clone();
                         if !ids.is_empty() {
@@ -67,14 +73,27 @@ impl ControlPanel {
                                 super::states::states_strip(ui, scene, &ids);
                             });
                         }
-                        super::section::section(ui, "scene-fx", "Effets de la scène", true, |ui| {
-                            super::effects::effects_panel(
-                                ui,
-                                "scene-effects",
-                                &mut scene.effects,
-                                &mut self.plugins,
-                            );
-                        });
+                        let fx = scene.effects.len();
+                        let meta = if fx == 0 {
+                            String::new()
+                        } else {
+                            fx.to_string()
+                        };
+                        super::section::section_with(
+                            ui,
+                            "scene-fx",
+                            "Effets de la scène",
+                            &meta,
+                            true,
+                            |ui| {
+                                super::effects::effects_panel(
+                                    ui,
+                                    "scene-effects",
+                                    &mut scene.effects,
+                                    &mut self.plugins,
+                                );
+                            },
+                        );
                     });
             });
         let mut recall = None;

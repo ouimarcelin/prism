@@ -3,6 +3,7 @@
 //! Gestures are plain functions of scene positions, so they are tested
 //! without a window; `canvas` turns pointer and keys into those calls.
 
+mod appearance;
 pub(crate) mod editor;
 mod effects;
 pub(crate) mod hit;

@@ -2,7 +2,7 @@
 //! chevron and a title, then the content, padded. The open state is kept
 //! between frames and between sessions of the window.
 
-use egui::{Align2, FontId, Sense, Stroke, StrokeKind, vec2};
+use egui::{Align2, FontFamily, FontId, Sense, Stroke, StrokeKind, vec2};
 
 use crate::theme::{self, SPACE_2};
 
@@ -15,6 +15,19 @@ pub(crate) fn section<R>(
     ui: &mut egui::Ui,
     id: &str,
     title: &str,
+    default_open: bool,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    section_with(ui, id, title, "", default_open, content)
+}
+
+/// Like [`section`], with a short `meta` text at the right of the header
+/// (a count, a name): it tells what is inside while the section is shut.
+pub(crate) fn section_with<R>(
+    ui: &mut egui::Ui,
+    id: &str,
+    title: &str,
+    meta: &str,
     default_open: bool,
     content: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
@@ -58,6 +71,15 @@ pub(crate) fn section<R>(
         FontId::new(theme::SIZE_BODY, theme::semibold()),
         palette.text,
     );
+    if !meta.is_empty() {
+        painter.text(
+            rect.right_center() - vec2(SPACE_2, 0.0),
+            Align2::RIGHT_CENTER,
+            meta,
+            FontId::new(theme::SIZE_BODY, FontFamily::Proportional),
+            palette.text_tertiary,
+        );
+    }
     if response.has_focus() {
         painter.rect_stroke(
             rect.shrink(1.0),
@@ -107,4 +129,67 @@ pub(crate) fn property_label(ui: &mut egui::Ui, text: &str) {
         [LABEL_WIDTH, theme::CONTROL_HEIGHT],
         egui::Label::new(egui::RichText::new(text).color(color)).truncate(),
     );
+}
+
+/// A row of exclusive choices side by side, like the cap and corner
+/// choices of an outline. Returns the index clicked, if any.
+pub(crate) fn segmented(
+    ui: &mut egui::Ui,
+    id: &str,
+    options: &[&str],
+    selected: usize,
+) -> Option<usize> {
+    let palette = theme::palette(ui);
+    let count = options.len().max(1) as f32;
+    let gap = 2.0;
+    let width = (ui.available_width() - gap * (count - 1.0)) / count;
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (index, label) in options.iter().enumerate() {
+            let (rect, response) = ui
+                .allocate_exact_size(vec2(width.max(24.0), theme::CONTROL_HEIGHT), Sense::click());
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::RadioButton,
+                    true,
+                    index == selected,
+                    format!("{id}: {label}"),
+                )
+            });
+            let on = index == selected;
+            let fill = if on {
+                palette.brand
+            } else if response.hovered() {
+                palette.bg_tertiary
+            } else {
+                palette.bg_secondary
+            };
+            let painter = ui.painter();
+            painter.rect_filled(rect, theme::RADIUS, fill);
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                *label,
+                FontId::new(theme::SIZE_BODY, FontFamily::Proportional),
+                if on {
+                    egui::Color32::WHITE
+                } else {
+                    palette.text
+                },
+            );
+            if response.has_focus() {
+                painter.rect_stroke(
+                    rect,
+                    theme::RADIUS,
+                    Stroke::new(1.5, palette.brand_text),
+                    StrokeKind::Outside,
+                );
+            }
+            if response.clicked() && !on {
+                clicked = Some(index);
+            }
+        }
+    });
+    clicked
 }

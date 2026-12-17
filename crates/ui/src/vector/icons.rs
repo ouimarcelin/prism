@@ -157,14 +157,163 @@ fn badge_plus(painter: &Painter, frame: &Frame, line: Stroke, plus: bool) {
     }
 }
 
-/// Small actions of the bars, drawn like the tool icons.
-#[derive(Clone, Copy)]
+/// Small actions of the bars and rows, drawn like the tool icons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Glyph {
     Plus,
     Minus,
     Duplicate,
     Left,
     Right,
+    Eye,
+    Lock,
+    Unlock,
+    Group,
+    Ungroup,
+    Trash,
+    Up,
+    Down,
+    Swap,
+    Search,
+    Close,
+}
+
+/// Draws `glyph` centred in `rect`, `scale` times its 16-point grid.
+pub(crate) fn draw_glyph(painter: &Painter, rect: Rect, glyph: Glyph, color: Color32, scale: f32) {
+    let frame = Frame {
+        origin: rect.center() - vec2(GRID, GRID) * scale / 2.0,
+        scale,
+    };
+    let line = Stroke::new((1.5 * scale).max(1.2), color);
+    let open = |points: &[(f32, f32)]| Shape::line(frame.points(points), line);
+    let closed = |points: &[(f32, f32)]| Shape::closed_line(frame.points(points), line);
+    match glyph {
+        Glyph::Plus => {
+            painter.line_segment([frame.at(3.0, 8.0), frame.at(13.0, 8.0)], line);
+            painter.line_segment([frame.at(8.0, 3.0), frame.at(8.0, 13.0)], line);
+        }
+        Glyph::Minus => {
+            painter.line_segment([frame.at(3.0, 8.0), frame.at(13.0, 8.0)], line);
+        }
+        Glyph::Duplicate => {
+            painter.rect_stroke(
+                Rect::from_min_max(frame.at(2.5, 5.5), frame.at(10.5, 13.5)),
+                1.0,
+                line,
+                egui::StrokeKind::Inside,
+            );
+            painter.add(open(&[
+                (5.5, 3.5),
+                (5.5, 2.5),
+                (13.5, 2.5),
+                (13.5, 10.5),
+                (12.5, 10.5),
+            ]));
+        }
+        Glyph::Left => {
+            painter.add(open(&[(10.0, 3.0), (5.0, 8.0), (10.0, 13.0)]));
+        }
+        Glyph::Right => {
+            painter.add(open(&[(6.0, 3.0), (11.0, 8.0), (6.0, 13.0)]));
+        }
+        Glyph::Eye => {
+            let lens: Vec<(f32, f32)> = (0..=24)
+                .map(|step| 2.0 + 12.0 * step as f32 / 24.0)
+                .map(|x| {
+                    let t = (x - 2.0) / 12.0;
+                    (x, 8.0 - 4.2 * (std::f32::consts::PI * t).sin())
+                })
+                .chain(
+                    (0..=24)
+                        .rev()
+                        .map(|step| 2.0 + 12.0 * step as f32 / 24.0)
+                        .map(|x| {
+                            let t = (x - 2.0) / 12.0;
+                            (x, 8.0 + 4.2 * (std::f32::consts::PI * t).sin())
+                        }),
+                )
+                .collect();
+            painter.add(closed(&lens));
+            painter.circle_filled(frame.at(8.0, 8.0), 1.9 * scale, color);
+        }
+        Glyph::Lock => {
+            painter.rect_filled(
+                Rect::from_min_max(frame.at(3.8, 7.2), frame.at(12.2, 13.8)),
+                1.2 * scale,
+                color,
+            );
+            painter.add(open(&[
+                (5.6, 7.2),
+                (5.6, 5.2),
+                (6.4, 3.6),
+                (8.0, 3.0),
+                (9.6, 3.6),
+                (10.4, 5.2),
+                (10.4, 7.2),
+            ]));
+        }
+        Glyph::Unlock => {
+            painter.rect_stroke(
+                Rect::from_min_max(frame.at(3.8, 7.2), frame.at(12.2, 13.8)),
+                1.2 * scale,
+                line,
+                egui::StrokeKind::Inside,
+            );
+            painter.add(open(&[
+                (5.6, 7.2),
+                (5.6, 5.2),
+                (6.4, 3.6),
+                (8.0, 3.0),
+                (9.6, 3.6),
+                (10.4, 5.0),
+            ]));
+        }
+        Glyph::Group => {
+            painter.add(closed(&[
+                (2.0, 4.0),
+                (6.5, 4.0),
+                (8.0, 5.8),
+                (14.0, 5.8),
+                (14.0, 12.5),
+                (2.0, 12.5),
+            ]));
+        }
+        Glyph::Ungroup => {
+            for (from, to) in [((2.5, 2.5), (8.0, 8.0)), ((8.0, 8.0), (13.5, 13.5))] {
+                painter.rect_stroke(
+                    Rect::from_min_max(frame.at(from.0, from.1), frame.at(to.0, to.1)),
+                    1.0,
+                    line,
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+        Glyph::Trash => {
+            painter.line_segment([frame.at(3.0, 4.5), frame.at(13.0, 4.5)], line);
+            painter.add(open(&[(6.5, 4.5), (6.5, 2.8), (9.5, 2.8), (9.5, 4.5)]));
+            painter.add(open(&[(4.4, 4.5), (5.1, 13.5), (10.9, 13.5), (11.6, 4.5)]));
+        }
+        Glyph::Up => {
+            painter.add(open(&[(3.5, 10.5), (8.0, 6.0), (12.5, 10.5)]));
+        }
+        Glyph::Down => {
+            painter.add(open(&[(3.5, 5.5), (8.0, 10.0), (12.5, 5.5)]));
+        }
+        Glyph::Swap => {
+            painter.line_segment([frame.at(3.0, 5.5), frame.at(12.5, 5.5)], line);
+            painter.add(open(&[(10.2, 3.2), (12.5, 5.5), (10.2, 7.8)]));
+            painter.line_segment([frame.at(13.0, 10.5), frame.at(3.5, 10.5)], line);
+            painter.add(open(&[(5.8, 8.2), (3.5, 10.5), (5.8, 12.8)]));
+        }
+        Glyph::Search => {
+            painter.circle_stroke(frame.at(7.0, 7.0), 3.8 * scale, line);
+            painter.line_segment([frame.at(9.9, 9.9), frame.at(13.0, 13.0)], line);
+        }
+        Glyph::Close => {
+            painter.line_segment([frame.at(4.0, 4.0), frame.at(12.0, 12.0)], line);
+            painter.line_segment([frame.at(12.0, 4.0), frame.at(4.0, 12.0)], line);
+        }
+    }
 }
 
 /// A square icon button of the theme, with its tooltip as the accessible
@@ -200,51 +349,8 @@ pub(crate) fn icon_button(
         } else {
             palette.text_tertiary
         };
-        let frame = Frame {
-            origin: rect.center() - vec2(8.0, 8.0),
-            scale: 1.0,
-        };
-        let line = Stroke::new(1.5, color);
         let painter = ui.painter();
-        match glyph {
-            Glyph::Plus => {
-                painter.line_segment([frame.at(3.0, 8.0), frame.at(13.0, 8.0)], line);
-                painter.line_segment([frame.at(8.0, 3.0), frame.at(8.0, 13.0)], line);
-            }
-            Glyph::Minus => {
-                painter.line_segment([frame.at(3.0, 8.0), frame.at(13.0, 8.0)], line);
-            }
-            Glyph::Duplicate => {
-                painter.rect_stroke(
-                    Rect::from_min_max(frame.at(2.5, 5.5), frame.at(10.5, 13.5)),
-                    1.0,
-                    line,
-                    egui::StrokeKind::Inside,
-                );
-                painter.add(Shape::line(
-                    frame.points(&[
-                        (5.5, 3.5),
-                        (5.5, 2.5),
-                        (13.5, 2.5),
-                        (13.5, 10.5),
-                        (12.5, 10.5),
-                    ]),
-                    line,
-                ));
-            }
-            Glyph::Left => {
-                painter.add(Shape::line(
-                    frame.points(&[(10.0, 3.0), (5.0, 8.0), (10.0, 13.0)]),
-                    line,
-                ));
-            }
-            Glyph::Right => {
-                painter.add(Shape::line(
-                    frame.points(&[(6.0, 3.0), (11.0, 8.0), (6.0, 13.0)]),
-                    line,
-                ));
-            }
-        }
+        draw_glyph(painter, rect, glyph, color, 1.0);
         if enabled && response.has_focus() {
             painter.rect_stroke(
                 rect,
