@@ -49,9 +49,20 @@ pub(crate) fn right_gesture(ui: &egui::Ui, rect: egui::Rect) -> bool {
     })
 }
 
-/// The context menu of a value: one button, "Aléatoire". Returns whether it
-/// was clicked. A press that moves a little still counts as a click.
-pub(crate) fn random_menu(response: &Response) -> bool {
+/// What the context menu of a value answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Picked {
+    /// Nothing was picked.
+    Nothing,
+    /// "Aléatoire".
+    Random,
+    /// "Valeur par défaut", offered when the value has one.
+    Default,
+}
+
+/// The context menu of a value: "Aléatoire", and "Valeur par défaut" when
+/// `has_default`. A press that moves a little still counts as a click.
+pub(crate) fn value_menu(response: &Response, has_default: bool) -> Picked {
     let released = response.enabled()
         && response.ctx.input(|i| {
             i.pointer.button_released(egui::PointerButton::Secondary)
@@ -66,7 +77,7 @@ pub(crate) fn random_menu(response: &Response) -> bool {
     } else {
         None
     };
-    let mut clicked = false;
+    let mut picked = Picked::Nothing;
     egui::Popup::menu(response)
         .open_memory(open)
         .at_pointer_fixed()
@@ -76,11 +87,21 @@ pub(crate) fn random_menu(response: &Response) -> bool {
                 .on_hover_text("Une valeur différente pour chaque élément sélectionné")
                 .clicked()
             {
-                clicked = true;
+                picked = Picked::Random;
+                ui.close();
+            }
+            if has_default && ui.button("Valeur par défaut").clicked() {
+                picked = Picked::Default;
                 ui.close();
             }
         });
-    clicked
+    picked
+}
+
+/// The context menu of a value with the one button, "Aléatoire". Returns
+/// whether it was clicked.
+pub(crate) fn random_menu(response: &Response) -> bool {
+    value_menu(response, false) == Picked::Random
 }
 
 /// A small generator of numbers, enough to scatter values: xorshift seeded

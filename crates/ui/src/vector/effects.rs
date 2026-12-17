@@ -144,3 +144,38 @@ pub(crate) fn effects_panel(
     }
     changed
 }
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use prism_core::Effect;
+
+    use super::params_editor;
+
+    #[test]
+    fn the_right_click_menu_of_a_setting_offers_random_and_default() {
+        let info = prism_fx::find_generator("fractal_noise").unwrap();
+        let mut effect = Effect::new("fractal_noise");
+        let mut harness = Harness::new_ui(|ui| {
+            crate::theme::apply_theme(ui.ctx());
+            params_editor(ui, "test", info, &mut effect);
+        });
+        harness.run_steps(3);
+        harness
+            .get_all_by_role(egui::accesskit::Role::Slider)
+            .next()
+            .unwrap()
+            .click_secondary();
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Valeur par défaut").is_some());
+        harness.get_by_label("Aléatoire").click();
+        harness.run_steps(3);
+        drop(harness);
+        assert!(
+            !effect.params.is_empty(),
+            "a random value was stored: {:?}",
+            effect.params
+        );
+    }
+}

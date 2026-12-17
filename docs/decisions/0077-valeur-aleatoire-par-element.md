@@ -24,3 +24,5 @@ Valeurs concernées : opacité de l'élément (curseur du panneau des calques, 0
 
 - Le tirage est uniforme sur toute la plage : pas de réglage de plage ni de graine, et pas d'annulation propre à lui.
 - Les réglages des scènes (opacité du calque de scène, effets, macros) n'ont pas le menu : ils ne portent pas sur une sélection.
+
+**Correctif.** Les réglages d'effets et de générateurs avaient déjà un menu clic droit (« Valeur par défaut ») posé sur la réponse du curseur : les deux menus partageaient le même identifiant et « Aléatoire » ne s'affichait pas. Le menu est maintenant unique, dans le curseur : « Aléatoire » et, si le curseur a une valeur par défaut (`default_value`), « Valeur par défaut ». Une liste de choix (sans curseur) garde son seul « Valeur par défaut ».

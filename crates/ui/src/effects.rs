@@ -357,7 +357,11 @@ pub(crate) fn animation_settings(ui: &mut egui::Ui, param: &ParamInfo, animation
 fn setting(ui: &mut egui::Ui, param: &ParamInfo, effect: &mut Effect) -> egui::Rect {
     let mut value = param.clamp(effect.param(param.id).unwrap_or(param.default));
     let response = if param.choices.is_empty() {
-        ui.add(Slider::new(&mut value, param.min..=param.max).snaps([f64::from(param.default)]))
+        ui.add(
+            Slider::new(&mut value, param.min..=param.max)
+                .snaps([f64::from(param.default)])
+                .default_value(f64::from(param.default)),
+        )
     } else {
         let selected = param.choices.get(value as usize).copied().unwrap_or("");
         egui::ComboBox::from_id_salt(param.id)
@@ -370,17 +374,23 @@ fn setting(ui: &mut egui::Ui, param: &ParamInfo, effect: &mut Effect) -> egui::R
             .response
     };
     let rect = response.rect;
-    let mut reset = false;
-    response
-        .on_hover_text("Clic droit : valeur par défaut")
-        .context_menu(|ui| {
-            if ui.button("Valeur par défaut").clicked() {
-                reset = true;
-                ui.close();
-            }
-        });
-    if reset {
-        value = param.default;
+    // Right click: the menu of the slider (random, default value). A list of
+    // choices has the default value only.
+    if param.choices.is_empty() {
+        response.on_hover_text("Clic droit : valeur aléatoire ou par défaut");
+    } else {
+        let mut reset = false;
+        response
+            .on_hover_text("Clic droit : valeur par défaut")
+            .context_menu(|ui| {
+                if ui.button("Valeur par défaut").clicked() {
+                    reset = true;
+                    ui.close();
+                }
+            });
+        if reset {
+            value = param.default;
+        }
     }
     // Untouched settings stay out of the project file.
     let stored = effect.param(param.id);

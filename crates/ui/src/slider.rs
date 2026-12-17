@@ -46,6 +46,7 @@ pub(crate) struct Slider<'a> {
     text: Option<WidgetText>,
     snaps: Vec<f64>,
     origin: Option<f64>,
+    default: Option<f64>,
 }
 
 impl<'a> Slider<'a> {
@@ -72,12 +73,20 @@ impl<'a> Slider<'a> {
             text: None,
             snaps: Vec::new(),
             origin: None,
+            default: None,
         };
         if min < 0.0 && max > 0.0 {
             slider.origin(0.0)
         } else {
             slider
         }
+    }
+
+    /// The value the "Valeur par défaut" entry of the right click menu
+    /// puts back.
+    pub(crate) fn default_value(mut self, value: f64) -> Self {
+        self.default = Some(value);
+        self
     }
 
     /// Text after the number in the value box.
@@ -201,8 +210,14 @@ impl<'a> Slider<'a> {
             }
         }
         let mut value = self.clamp(value);
-        if crate::random::random_menu(&response) {
-            value = self.clamp(self.value_at(f64::from(crate::random::Dice::new().unit())));
+        match crate::random::value_menu(&response, self.default.is_some()) {
+            crate::random::Picked::Random => {
+                value = self.clamp(self.value_at(f64::from(crate::random::Dice::new().unit())));
+            }
+            crate::random::Picked::Default => {
+                value = self.clamp(self.default.unwrap_or(old));
+            }
+            crate::random::Picked::Nothing => {}
         }
         if value != old {
             (self.get_set)(Some(value));
