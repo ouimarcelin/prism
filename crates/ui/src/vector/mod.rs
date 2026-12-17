@@ -16,7 +16,6 @@ mod macros;
 mod paint;
 mod paint_block;
 mod panel;
-mod random;
 mod scenes;
 pub(crate) mod section;
 mod states;

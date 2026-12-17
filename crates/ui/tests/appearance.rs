@@ -573,3 +573,45 @@ fn random_on_the_opacity_of_a_selection_gives_each_item_its_own_value() {
         "each item has its own opacity: {opacities:?}"
     );
 }
+
+#[test]
+fn random_on_a_macro_knob_sets_a_value_without_the_drag_of_the_right_button() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::By;
+    let status = EngineStatus::default();
+    let mut document = Document::default();
+    document.set_scenes(vec![prism_core::vector::Scene::new("Un")]);
+    let mut panel = ControlPanel::new(document, Vec::new());
+    let mut themed = false;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1300.0, 900.0))
+        .build_ui(|ui| {
+            if !themed {
+                prism_ui::apply_theme(ui.ctx());
+                themed = true;
+                return;
+            }
+            let frame = FrameInfo {
+                status: &status,
+                preview: None,
+                screens: &[],
+                output_screens: &[],
+                audio: Default::default(),
+                midi: Default::default(),
+            };
+            panel.ui(ui, &frame);
+        });
+    harness.run_steps(3);
+    let knob = harness
+        .query_all(By::new().role(Role::Slider).label("2"))
+        .next()
+        .expect("the knob of the second macro");
+    knob.click_secondary();
+    harness.run_steps(4);
+    harness.get_by_label("Aléatoire").click();
+    harness.run_steps(4);
+    drop(harness);
+    let macros = panel.document().scenes()[0].macros;
+    assert_eq!(macros[0].get(), 0.0, "the others are untouched");
+    assert!(macros[1].get() > 0.0, "the knob got a value: {macros:?}");
+}

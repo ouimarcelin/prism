@@ -156,10 +156,10 @@ pub(crate) fn paint_details(ui: &mut egui::Ui, id: &str, paint: &mut Paint) -> b
                     Stack::Strokes
                 };
                 let index = parts.nth(1).and_then(|i| i.parse().ok());
-                if super::random::random_menu(&angle)
+                if crate::random::random_menu(&angle)
                     && let Some(index) = index
                 {
-                    super::random::ask(ui.ctx(), super::random::Ask::GradientAngle(stack, index));
+                    crate::random::ask(ui.ctx(), crate::random::Ask::GradientAngle(stack, index));
                 }
             });
         }

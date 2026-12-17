@@ -280,16 +280,16 @@ fn selection_controls(ui: &mut egui::Ui, workspace: &mut Workspace, scene: &mut 
                     .suffix(" %"),
             );
             // A right click opens the menu: it does not move the slider.
-            if super::random::right_gesture(ui, slider.rect) {
+            if crate::random::right_gesture(ui, slider.rect) {
                 opacity = before_opacity;
             }
             slider.clone().on_hover_text("Opacité de la sélection");
-            randomise = super::random::random_menu(&slider);
+            randomise = crate::random::random_menu(&slider);
         });
     });
     if randomise {
         // Each item gets an opacity of its own.
-        let dice = super::random::Dice::new();
+        let dice = crate::random::Dice::new();
         for id in &ids {
             if let Some(item) = scene.find_mut(*id) {
                 item.opacity = Unit::new((dice.unit() * 100.0).round() / 100.0);

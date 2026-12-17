@@ -24,6 +24,7 @@ mod objects3d;
 mod panel;
 mod plugins;
 mod preferences;
+mod random;
 mod scene_settings;
 mod shortcuts;
 mod slider;

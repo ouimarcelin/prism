@@ -105,7 +105,7 @@ pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, sce
             item.appearance.stroke_style = style.clone();
         }
     }
-    if let Some(what) = super::random::take(ui.ctx()) {
+    if let Some(what) = crate::random::take(ui.ctx()) {
         randomise(scene, &ids, what);
     }
     // The next shapes look like the one just edited, when it is a colour.
@@ -118,9 +118,9 @@ pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, sce
 }
 
 /// Draws, for each of `ids`, a value of its own for what was asked.
-fn randomise(scene: &mut Scene, ids: &[ItemId], what: super::random::Ask) {
-    use super::random::Ask;
-    let dice = super::random::Dice::new();
+fn randomise(scene: &mut Scene, ids: &[ItemId], what: crate::random::Ask) {
+    use crate::random::Ask;
+    let dice = crate::random::Dice::new();
     for id in ids {
         let Some(item) = scene.find_mut(*id) else {
             continue;
@@ -249,8 +249,8 @@ fn style_editor(
 mod tests {
     use prism_core::vector::{Anchor, Appearance, Gradient, Pos};
 
-    use super::super::random::Ask;
     use super::*;
+    use crate::random::Ask;
 
     fn scene_of(count: usize, fill: Paint) -> (Scene, Vec<ItemId>) {
         let mut scene = Scene::new("s");

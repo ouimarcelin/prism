@@ -71,7 +71,9 @@ impl Widget for Knob<'_> {
         let (rect, mut response) =
             ui.allocate_exact_size(vec2(DIAL + 8.0, DIAL + LABEL), Sense::click_and_drag());
         let before = *self.value;
-        if let Some(start) = follow_drag(ui, &response, before) {
+        // A right click opens the menu of the random value: it moves nothing.
+        let right = crate::random::right_gesture(ui, rect);
+        if let Some(start) = follow_drag(ui, &response, before).filter(|_| !right) {
             let fine = ui.input(|input| input.modifiers.alt);
             *self.value = drag_value(start, drag_offset(ui).y, fine);
         }
@@ -101,6 +103,9 @@ impl Widget for Knob<'_> {
         }
         if notches != 0.0 {
             *self.value = (*self.value + notches * STEP).clamp(0.0, 1.0);
+        }
+        if crate::random::random_menu(&response) {
+            *self.value = crate::random::Dice::new().unit();
         }
         if *self.value != before {
             response.mark_changed();

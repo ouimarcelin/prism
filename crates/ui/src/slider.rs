@@ -169,7 +169,9 @@ impl<'a> Slider<'a> {
 
         let old = (self.get_set)(None);
         let mut value = old;
-        if let Some(pointer) = response.interact_pointer_pos() {
+        // A right click opens the menu of the random value: it moves nothing.
+        let right = crate::random::right_gesture(ui, rect);
+        if let Some(pointer) = response.interact_pointer_pos().filter(|_| !right) {
             let fraction = remap_clamp(pointer.x, span.min..=span.max, 0.0..=1.0);
             value = self.value_at(f64::from(fraction));
             if !ui.input(|input| input.modifiers.alt) {
@@ -198,7 +200,10 @@ impl<'a> Slider<'a> {
                 value += f64::from(steps) * step;
             }
         }
-        let value = self.clamp(value);
+        let mut value = self.clamp(value);
+        if crate::random::random_menu(&response) {
+            value = self.clamp(self.value_at(f64::from(crate::random::Dice::new().unit())));
+        }
         if value != old {
             (self.get_set)(Some(value));
             response.mark_changed();
@@ -330,5 +335,28 @@ mod tests {
         (slider.get_set)(Some(7.4));
         drop(slider);
         assert_eq!(count, 7);
+    }
+
+    #[test]
+    fn a_right_click_offers_a_random_value_within_the_range_and_moves_nothing() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let mut value = 10.0_f32;
+        let mut harness = Harness::new_ui(|ui| {
+            crate::theme::apply_theme(ui.ctx());
+            ui.add(Slider::new(&mut value, 10.0..=20.0));
+        });
+        harness.run_steps(2);
+        harness
+            .get_all_by_role(egui::accesskit::Role::Slider)
+            .next()
+            .unwrap()
+            .click_secondary();
+        harness.run_steps(3);
+        harness.get_by_label("Aléatoire").click();
+        harness.run_steps(3);
+        drop(harness);
+        assert!((10.0..=20.0).contains(&value), "{value}");
+        assert_ne!(value, 10.0, "a value was drawn");
     }
 }

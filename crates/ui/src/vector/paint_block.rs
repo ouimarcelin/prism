@@ -296,13 +296,13 @@ fn pill(ui: &mut egui::Ui, at: (&str, u64, usize), paint: &mut Paint) {
                 if opacity.changed() {
                     color[3] = percent / 100.0;
                 }
-                if super::random::random_menu(&opacity) {
+                if crate::random::random_menu(&opacity) {
                     let stack = if at.0 == "fills" {
                         Stack::Fills
                     } else {
                         Stack::Strokes
                     };
-                    super::random::ask(ui.ctx(), super::random::Ask::PaintOpacity(stack, at.2));
+                    crate::random::ask(ui.ctx(), crate::random::Ask::PaintOpacity(stack, at.2));
                 }
             }
             other => {
@@ -414,8 +414,8 @@ pub(crate) fn stroke_rows(ui: &mut egui::Ui, style: &mut StrokeStyle, off: bool)
                                 .max_decimals(1)
                                 .suffix(" px"),
                         );
-                        if super::random::random_menu(&width) {
-                            super::random::ask(ui.ctx(), super::random::Ask::StrokeWidth);
+                        if crate::random::random_menu(&width) {
+                            crate::random::ask(ui.ctx(), crate::random::Ask::StrokeWidth);
                         }
                     });
                 });
