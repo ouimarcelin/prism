@@ -178,4 +178,32 @@ mod tests {
             effect.params
         );
     }
+
+    #[test]
+    fn for_a_selection_the_slider_leaves_the_random_value_to_the_caller() {
+        let info = prism_fx::find_generator("fractal_noise").unwrap();
+        let mut effect = Effect::new("fractal_noise");
+        let mut asked = None;
+        let mut harness = Harness::new_ui(|ui| {
+            crate::theme::apply_theme(ui.ctx());
+            crate::random::set_per_item(ui.ctx(), true);
+            params_editor(ui, "test", info, &mut effect);
+            crate::random::set_per_item(ui.ctx(), false);
+            if let Some(param) = crate::random::take_param(ui.ctx()) {
+                asked = Some(param);
+            }
+        });
+        harness.run_steps(3);
+        harness
+            .get_all_by_role(egui::accesskit::Role::Slider)
+            .next()
+            .unwrap()
+            .click_secondary();
+        harness.run_steps(3);
+        harness.get_by_label("Aléatoire").click();
+        harness.run_steps(3);
+        drop(harness);
+        assert!(asked.is_some(), "the setting was asked at random");
+        assert!(effect.params.is_empty(), "nothing is set for all the items");
+    }
 }

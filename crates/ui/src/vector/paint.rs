@@ -121,7 +121,28 @@ fn generator_editor(ui: &mut egui::Ui, id: &str, generator: &mut Effect) -> bool
     let mut changed = super::generator_picker::generator_picker(ui, id, generator);
     // Settings follow the kind that may just have changed.
     if let Some(info) = find_generator(&generator.kind) {
+        // These settings may belong to a selection: a random value is then
+        // drawn for each item, by the panel that owns them.
+        crate::random::set_per_item(ui.ctx(), true);
         changed |= super::effects::params_editor(ui, id, info, generator);
+        crate::random::set_per_item(ui.ctx(), false);
+        if let Some(param) = crate::random::take_param(ui.ctx()) {
+            // `id` reads "<fills|strokes>-<owner>-<index>".
+            let mut parts = id.split('-');
+            let stack = if parts.next() == Some("fills") {
+                Stack::Fills
+            } else {
+                Stack::Strokes
+            };
+            if let Some(index) = parts.nth(1).and_then(|i| i.parse().ok()) {
+                crate::random::ask(
+                    ui.ctx(),
+                    crate::random::Ask::GeneratorParam(
+                        stack, index, param.key, param.min, param.max,
+                    ),
+                );
+            }
+        }
     }
     changed
 }

@@ -11,7 +11,7 @@ use egui::Response;
 use prism_core::vector::Stack;
 
 /// What the user asked to draw at random, for each selected item.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Ask {
     /// The weight of the outline.
     StrokeWidth,
@@ -19,6 +19,74 @@ pub(crate) enum Ask {
     PaintOpacity(Stack, usize),
     /// The angle of a gradient of a stack.
     GradientAngle(Stack, usize),
+    /// A setting of the generator of a stack: its name in the project file
+    /// and its range.
+    GeneratorParam(Stack, usize, String, f32, f32),
+}
+
+/// A setting that was asked to be drawn at random, before the owner of the
+/// items knows whose it is.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ParamAsk {
+    pub(crate) key: String,
+    pub(crate) min: f32,
+    pub(crate) max: f32,
+}
+
+fn param_id() -> egui::Id {
+    egui::Id::new("random-param")
+}
+
+fn per_item_id() -> egui::Id {
+    egui::Id::new("random-per-item")
+}
+
+fn drawn_id(widget: egui::Id) -> egui::Id {
+    egui::Id::new(("random-drawn", widget))
+}
+
+/// While set, the sliders drawn leave the random value to their caller (it
+/// is for each item of a selection), and report that it was asked.
+pub(crate) fn set_per_item(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| {
+        if on {
+            d.insert_temp(per_item_id(), true);
+        } else {
+            d.remove::<bool>(per_item_id());
+        }
+    });
+}
+
+pub(crate) fn per_item(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(per_item_id()))
+        .unwrap_or(false)
+}
+
+/// A slider says that its random value was asked and left to the caller.
+pub(crate) fn mark_drawn(ctx: &egui::Context, widget: egui::Id) {
+    ctx.data_mut(|d| d.insert_temp(drawn_id(widget), true));
+}
+
+/// Whether the slider `widget` was asked for a random value this frame.
+pub(crate) fn take_drawn(ctx: &egui::Context, widget: egui::Id) -> bool {
+    ctx.data_mut(|d| {
+        let was = d.get_temp::<bool>(drawn_id(widget)).unwrap_or(false);
+        d.remove::<bool>(drawn_id(widget));
+        was
+    })
+}
+
+/// Remembers a setting asked at random until its owner reads it.
+pub(crate) fn ask_param(ctx: &egui::Context, ask: ParamAsk) {
+    ctx.data_mut(|d| d.insert_temp(param_id(), ask));
+}
+
+pub(crate) fn take_param(ctx: &egui::Context) -> Option<ParamAsk> {
+    ctx.data_mut(|d| {
+        let what = d.get_temp::<ParamAsk>(param_id());
+        d.remove::<ParamAsk>(param_id());
+        what
+    })
 }
 
 fn ask_id() -> egui::Id {

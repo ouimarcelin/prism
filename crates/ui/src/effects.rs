@@ -377,6 +377,16 @@ fn setting(ui: &mut egui::Ui, param: &ParamInfo, effect: &mut Effect) -> egui::R
     // Right click: the menu of the slider (random, default value). A list of
     // choices has the default value only.
     if param.choices.is_empty() {
+        if crate::random::take_drawn(ui.ctx(), response.id) {
+            crate::random::ask_param(
+                ui.ctx(),
+                crate::random::ParamAsk {
+                    key: param.id.to_owned(),
+                    min: param.min,
+                    max: param.max,
+                },
+            );
+        }
         response.on_hover_text("Clic droit : valeur aléatoire ou par défaut");
     } else {
         let mut reset = false;

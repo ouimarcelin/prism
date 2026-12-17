@@ -211,6 +211,10 @@ impl<'a> Slider<'a> {
         }
         let mut value = self.clamp(value);
         match crate::random::value_menu(&response, self.default.is_some()) {
+            crate::random::Picked::Random if crate::random::per_item(ui.ctx()) => {
+                // For the items of a selection, each its own: the caller draws.
+                crate::random::mark_drawn(ui.ctx(), response.id);
+            }
             crate::random::Picked::Random => {
                 value = self.clamp(self.value_at(f64::from(crate::random::Dice::new().unit())));
             }

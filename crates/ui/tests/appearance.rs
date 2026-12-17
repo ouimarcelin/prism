@@ -615,3 +615,84 @@ fn random_on_a_macro_knob_sets_a_value_without_the_drag_of_the_right_button() {
     assert_eq!(macros[0].get(), 0.0, "the others are untouched");
     assert!(macros[1].get() > 0.0, "the knob got a value: {macros:?}");
 }
+
+#[test]
+fn random_on_a_generator_setting_of_a_selection_gives_each_shape_its_own_value() {
+    use prism_core::vector::{Anchor, Appearance, Paint, Pos, Scene};
+    use prism_core::{Effect, MediaSource};
+    let status = EngineStatus::default();
+    let mut scene = Scene::new("Un");
+    for k in 0..4 {
+        let x = 10.0 + 60.0 * k as f32;
+        let corners = [(x, 10.0), (x + 40.0, 10.0), (x + 40.0, 50.0), (x, 50.0)]
+            .map(|(x, y)| Anchor::corner(Pos::new(x, y)))
+            .to_vec();
+        let id = scene.add_shape(None, "s", corners, true).unwrap();
+        let fill = Paint::Source {
+            source: MediaSource::Generator {
+                generator: Effect::new("fractal_noise"),
+            },
+        };
+        scene.find_mut(id).unwrap().appearance = Appearance::new(Some(fill), None);
+    }
+    let mut document = Document::default();
+    document.set_scenes(vec![scene]);
+    let mut panel = ControlPanel::new(document, Vec::new());
+    let mut themed = false;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1300.0, 1400.0))
+        .build_ui(|ui| {
+            if !themed {
+                prism_ui::apply_theme(ui.ctx());
+                themed = true;
+                return;
+            }
+            let frame = FrameInfo {
+                status: &status,
+                preview: None,
+                screens: &[],
+                output_screens: &[],
+                audio: Default::default(),
+                midi: Default::default(),
+            };
+            panel.ui(ui, &frame);
+        });
+    harness.run_steps(3);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run_steps(4);
+    // The first slider is the opacity of the layers panel; the next ones
+    // are the settings of the generator.
+    harness
+        .get_all_by_role(egui::accesskit::Role::Slider)
+        .nth(1)
+        .expect("a generator setting")
+        .click_secondary();
+    harness.run_steps(4);
+    harness.get_by_label("Aléatoire").click();
+    harness.run_steps(4);
+    drop(harness);
+    let values: Vec<Vec<(String, f32)>> = panel.document().scenes()[0]
+        .items()
+        .iter()
+        .map(|item| match item.appearance.active_state().fill() {
+            Some(Paint::Source {
+                source: MediaSource::Generator { generator },
+            }) => {
+                let mut params: Vec<_> = generator
+                    .params
+                    .iter()
+                    .map(|(k, v)| (k.clone(), *v))
+                    .collect();
+                params.sort_by(|a, b| a.0.cmp(&b.0));
+                params
+            }
+            _ => panic!("a generator"),
+        })
+        .collect();
+    assert!(values.iter().all(|p| p.len() == 1), "{values:?}");
+    let first = values[0][0].1;
+    assert!(
+        values.iter().any(|p| (p[0].1 - first).abs() > 1e-4),
+        "each shape has its own value: {values:?}"
+    );
+}

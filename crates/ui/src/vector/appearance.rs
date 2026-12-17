@@ -125,20 +125,28 @@ fn randomise(scene: &mut Scene, ids: &[ItemId], what: crate::random::Ask) {
         let Some(item) = scene.find_mut(*id) else {
             continue;
         };
-        match what {
+        match &what {
             Ask::StrokeWidth => {
                 item.appearance.stroke_style.width = (dice.between(0.0, 24.0) * 2.0).round() / 2.0;
             }
+            Ask::GeneratorParam(stack, index, key, min, max) => {
+                if let Some(Paint::Source {
+                    source: prism_core::MediaSource::Generator { generator },
+                }) = item.appearance.active_state_mut().paint_mut(*stack, *index)
+                {
+                    generator.set_param(key.clone(), dice.between(*min, *max));
+                }
+            }
             Ask::PaintOpacity(stack, index) => {
                 if let Some(Paint::Solid { color }) =
-                    item.appearance.active_state_mut().paint_mut(stack, index)
+                    item.appearance.active_state_mut().paint_mut(*stack, *index)
                 {
                     color[3] = (dice.unit() * 100.0).round() / 100.0;
                 }
             }
             Ask::GradientAngle(stack, index) => {
                 if let Some(Paint::Gradient(gradient)) =
-                    item.appearance.active_state_mut().paint_mut(stack, index)
+                    item.appearance.active_state_mut().paint_mut(*stack, *index)
                 {
                     gradient.angle = (dice.between(0.0, 360.0)).round();
                 }
@@ -340,5 +348,33 @@ mod tests {
                 .fill(),
             Some(Paint::Solid { .. })
         ));
+    }
+
+    #[test]
+    fn random_generator_setting_gives_each_item_its_own_value() {
+        let generator = Paint::Source {
+            source: prism_core::MediaSource::Generator {
+                generator: prism_core::Effect::new("fractal_noise"),
+            },
+        };
+        let (mut scene, ids) = scene_of(8, generator);
+        randomise(
+            &mut scene,
+            &ids,
+            Ask::GeneratorParam(Stack::Fills, 0, "zoom".into(), 1.0, 5.0),
+        );
+        let values: Vec<f32> = ids
+            .iter()
+            .map(
+                |id| match scene.find(*id).unwrap().appearance.active_state().fill() {
+                    Some(Paint::Source {
+                        source: prism_core::MediaSource::Generator { generator },
+                    }) => generator.param("zoom").unwrap(),
+                    _ => panic!("a generator"),
+                },
+            )
+            .collect();
+        assert!(all_differ(&values), "{values:?}");
+        assert!(values.iter().all(|v| (1.0..5.0).contains(v)));
     }
 }
