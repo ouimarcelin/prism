@@ -7,6 +7,7 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 
 ### Modifié
 
+- Apparence (ADR 0071) : blocs Remplissage et Tracé (code hexadécimal et opacité dans une pastille, œil, retrait, type de peinture, épaisseur, tirets, bouts et coins dépliables).
 - Dessins vectoriels (ADR 0070) : coller un SVG du presse-papier (groupes conservés, au milieu de la scène), copier en SVG pour les autres logiciels, importer des fichiers `.svg` (menu Fichier et glisser-déposer) ; Cmd+C, Cmd+X, Cmd+V marchent enfin au clavier.
 - Sortie avancée (ADR 0069) : barre en trois rangées (écrans en pastilles, réglages de l'écran, simulation), options en pastilles à bascule, icônes sur les découpes.
 - Réglages de la scène (ADR 0068) : formats nommés, proportions affichées et verrouillables, cadence en pastilles, fondu, application du format à toutes les scènes.

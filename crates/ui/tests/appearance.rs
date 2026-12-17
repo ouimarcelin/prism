@@ -1,0 +1,82 @@
+//! The fill and outline blocks of the look panel, clicked through the
+//! accessibility tree.
+
+#![allow(clippy::unwrap_used)]
+
+use egui::{Event, Key, Modifiers, PointerButton, pos2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use prism_core::vector::Paint;
+use prism_engine::EngineStatus;
+use prism_ui::{ControlPanel, Document, FrameInfo};
+
+fn pointer(harness: &mut Harness<'_>, x: f32, y: f32, pressed: Option<bool>) {
+    harness.event(Event::PointerMoved(pos2(x, y)));
+    if let Some(pressed) = pressed {
+        harness.event(Event::PointerButton {
+            pos: pos2(x, y),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    harness.run_steps(1);
+}
+
+#[test]
+fn the_eye_puts_a_paint_aside_and_brings_it_back_and_minus_removes_it() {
+    let status = EngineStatus::default();
+    let mut panel = ControlPanel::new(Document::default(), Vec::new());
+    let mut themed = false;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 760.0))
+        .build_ui(|ui| {
+            if !themed {
+                prism_ui::apply_theme(ui.ctx());
+                themed = true;
+                return;
+            }
+            let frame = FrameInfo {
+                status: &status,
+                preview: None,
+                screens: &[],
+                output_screens: &[],
+                audio: Default::default(),
+                midi: Default::default(),
+            };
+            panel.ui(ui, &frame);
+        });
+    harness.run_steps(3);
+    // Draw a rectangle: it is selected afterwards.
+    harness.event(Event::Key {
+        key: Key::M,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.run_steps(1);
+    pointer(&mut harness, 150.0, 150.0, None);
+    pointer(&mut harness, 150.0, 150.0, Some(true));
+    pointer(&mut harness, 250.0, 220.0, None);
+    pointer(&mut harness, 350.0, 300.0, None);
+    pointer(&mut harness, 350.0, 300.0, Some(false));
+    harness.run_steps(3);
+
+    harness.get_all_by_label("Masquer").next().unwrap().click();
+    harness.run_steps(3);
+    assert!(
+        harness.query_by_label("Afficher").is_some(),
+        "the fill is put aside, its row stays"
+    );
+    harness.get_by_label("Afficher").click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Afficher").is_none());
+    harness.get_all_by_label("Retirer").next().unwrap().click();
+    harness.run_steps(3);
+    drop(harness);
+    let scene = &panel.document().scenes()[0];
+    let state = scene.items()[0].appearance.active_state();
+    assert!(state.fill.is_none(), "removed");
+    assert!(matches!(state.stroke, None | Some(Paint::Solid { .. })));
+}

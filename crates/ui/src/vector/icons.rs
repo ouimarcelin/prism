@@ -173,6 +173,10 @@ pub(crate) enum Glyph {
     Swap,
     Search,
     Close,
+    EyeOff,
+    Grid,
+    Sliders,
+    Weight,
 }
 
 /// Draws `glyph` centred in `rect`, `scale` times its 16-point grid.
@@ -310,6 +314,84 @@ pub(crate) fn draw_glyph(painter: &Painter, rect: Rect, glyph: Glyph, color: Col
             painter.line_segment([frame.at(4.0, 4.0), frame.at(12.0, 12.0)], line);
             painter.line_segment([frame.at(12.0, 4.0), frame.at(4.0, 12.0)], line);
         }
+        Glyph::EyeOff => {
+            // The eye, shut: its lid and a slash across it.
+            let lens: Vec<(f32, f32)> = (0..=24)
+                .map(|step| 2.0 + 12.0 * step as f32 / 24.0)
+                .map(|x| {
+                    let t = (x - 2.0) / 12.0;
+                    (x, 8.0 - 4.2 * (std::f32::consts::PI * t).sin())
+                })
+                .collect();
+            painter.add(open(&lens));
+            painter.line_segment([frame.at(3.0, 13.0), frame.at(13.0, 3.0)], line);
+        }
+        Glyph::Grid => {
+            for (x, y) in [(4.8, 4.8), (11.2, 4.8), (4.8, 11.2), (11.2, 11.2)] {
+                painter.circle_stroke(frame.at(x, y), 2.3 * scale, line);
+            }
+        }
+        Glyph::Sliders => {
+            for (y, knob) in [(4.5, 10.0), (8.0, 5.5), (11.5, 9.0)] {
+                painter.line_segment([frame.at(2.5, y), frame.at(13.5, y)], line);
+                painter.circle_filled(frame.at(knob, y), 1.9 * scale, color);
+            }
+        }
+        Glyph::Weight => {
+            for (y, width) in [(3.5, 1.0), (7.0, 2.0), (11.5, 3.5)] {
+                painter.rect_filled(
+                    Rect::from_min_max(frame.at(2.5, y), frame.at(13.5, y + width)),
+                    0.0,
+                    color,
+                );
+            }
+        }
+    }
+}
+
+/// An icon button with no background at rest, for the headers of the side
+/// panels: lit on hover, dim when `enabled` is false.
+pub(crate) fn bare_icon_button(
+    ui: &mut egui::Ui,
+    glyph: Glyph,
+    tip: &str,
+    enabled: bool,
+) -> egui::Response {
+    let palette = crate::theme::palette(ui);
+    let size = crate::theme::CONTROL_HEIGHT;
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), sense);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tip.to_owned())
+    });
+    if ui.is_rect_visible(rect) {
+        if enabled && response.hovered() {
+            ui.painter()
+                .rect_filled(rect, crate::theme::RADIUS, palette.bg_tertiary);
+        }
+        let color = if enabled {
+            palette.text
+        } else {
+            palette.text_tertiary
+        };
+        draw_glyph(ui.painter(), rect, glyph, color, 1.0);
+        if enabled && response.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                crate::theme::RADIUS,
+                Stroke::new(1.5, palette.brand_text),
+                egui::StrokeKind::Outside,
+            );
+        }
+    }
+    if enabled {
+        response.on_hover_text(tip)
+    } else {
+        response
     }
 }
 

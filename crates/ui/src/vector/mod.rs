@@ -12,6 +12,7 @@ pub(crate) mod import;
 mod layers;
 mod macros;
 mod paint;
+mod paint_block;
 mod panel;
 mod scenes;
 mod section;

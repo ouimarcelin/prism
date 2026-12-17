@@ -139,41 +139,19 @@ fn generator_editor(ui: &mut egui::Ui, id: &str, generator: &mut Effect) -> bool
     changed
 }
 
-/// Shows the editor of one paint, under `label`. Returns whether it
-/// changed.
-pub(crate) fn paint_editor(
-    ui: &mut egui::Ui,
-    id: &str,
-    label: &str,
-    paint: &mut Option<Paint>,
-) -> bool {
+/// What is under the colour row of a paint: the stops and angle of a
+/// gradient, the settings of a generator, the camera or file of a source.
+/// Returns whether it changed.
+pub(crate) fn paint_details(ui: &mut egui::Ui, id: &str, paint: &mut Option<Paint>) -> bool {
     let mut changed = false;
-    let kind = kind_of(paint.as_ref());
-    ui.horizontal(|ui| {
-        super::section::property_label(ui, label);
-        egui::ComboBox::from_id_salt((id, "kind"))
-            .selected_text(kind.label())
-            .show_ui(ui, |ui| {
-                for option in Kind::ALL {
-                    if ui
-                        .selectable_label(option == kind, option.label())
-                        .clicked()
-                        && option != kind
-                    {
-                        changed |= choose(option, paint);
-                    }
-                }
-            });
-        match paint {
-            Some(Paint::Solid { color }) => changed |= colour_button(ui, color),
-            Some(Paint::Gradient(gradient)) => {
-                for stop in &mut gradient.stops {
-                    changed |= colour_button(ui, &mut stop.1);
-                }
+    if let Some(Paint::Gradient(gradient)) = paint {
+        ui.horizontal(|ui| {
+            super::section::property_label(ui, "Couleurs");
+            for stop in &mut gradient.stops {
+                changed |= colour_button(ui, &mut stop.1);
             }
-            _ => {}
-        }
-    });
+        });
+    }
     match paint {
         Some(Paint::Gradient(gradient)) => {
             ui.horizontal(|ui| {
@@ -238,7 +216,7 @@ pub(crate) fn paint_editor(
 /// Applies the kind picked in the menu. A file is asked for at once, a
 /// camera is the first one found; when there is none the paint stays as it
 /// was.
-fn choose(kind: Kind, paint: &mut Option<Paint>) -> bool {
+pub(crate) fn choose(kind: Kind, paint: &mut Option<Paint>) -> bool {
     match kind {
         Kind::File => {
             let mut source = MediaSource::File {

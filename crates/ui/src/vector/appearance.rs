@@ -4,26 +4,13 @@
 //! other settings of the item as a whole.
 
 use egui::{Color32, Sense, vec2};
-use prism_core::vector::{Cap, Item, ItemId, ItemKind, Join, Paint, Scene, StrokeStyle};
+use prism_core::vector::{Item, ItemId, ItemKind, Paint, Scene};
 
 use super::icons::{Glyph, icon_button};
 use super::layers::thumbnail;
-use super::section::{property_label, segmented};
+use super::section::property_label;
 use super::workspace::Workspace;
 use crate::theme;
-
-const CAPS: [(Cap, &str); 3] = [
-    (Cap::Butt, "Plat"),
-    (Cap::Round, "Rond"),
-    (Cap::Square, "Carré"),
-];
-const JOINS: [(Join, &str); 3] = [
-    (Join::Miter, "Pointu"),
-    (Join::Round, "Rond"),
-    (Join::Bevel, "Biseau"),
-];
-/// Length of the marks and gaps of a dashed line when it is switched on.
-const DEFAULT_DASH: f32 = 8.0;
 
 /// The panel of the look: fill and outline of the selection, or the
 /// colours of the next shapes when nothing is selected.
@@ -70,11 +57,31 @@ pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, sce
             .wrap(),
         );
     }
-    super::paint::paint_editor(ui, "fill", "Fond", &mut fill);
-    super::paint::paint_editor(ui, "stroke", "Contour", &mut stroke);
-    if stroke.is_some() {
-        stroke_style_editor(ui, &mut style);
-    }
+    let owner = egui::Id::new(first).value();
+    ui.add_space(theme::SPACE_2);
+    super::paint_block::paint_block(
+        ui,
+        "fill",
+        owner,
+        "Remplissage",
+        &mut fill,
+        Paint::Solid {
+            color: [0.94, 0.94, 0.94, 1.0],
+        },
+        |_, _| {},
+    );
+    ui.add_space(theme::SPACE_3);
+    super::paint_block::paint_block(
+        ui,
+        "stroke",
+        owner,
+        "Tracé",
+        &mut stroke,
+        Paint::Solid {
+            color: [0.0, 0.0, 0.0, 1.0],
+        },
+        |ui, off| super::paint_block::stroke_rows(ui, &mut style, off),
+    );
 
     for id in ids {
         let Some(item) = scene.find_mut(id) else {
@@ -154,63 +161,6 @@ fn summary_empty(ui: &mut egui::Ui) {
         .wrap(),
     );
     ui.add_space(theme::SPACE_1);
-}
-
-/// Weight, ends, corners and dashes of the outline.
-fn stroke_style_editor(ui: &mut egui::Ui, style: &mut StrokeStyle) {
-    ui.horizontal(|ui| {
-        property_label(ui, "Épaisseur");
-        ui.add(
-            egui::DragValue::new(&mut style.width)
-                .range(0.0..=400.0)
-                .speed(0.5)
-                .suffix(" px"),
-        );
-    });
-    ui.horizontal(|ui| {
-        property_label(ui, "Bouts");
-        let at = CAPS.iter().position(|(c, _)| *c == style.cap).unwrap_or(0);
-        let names = CAPS.map(|(_, name)| name);
-        if let Some(index) = segmented(ui, "Bouts", &names, at) {
-            style.cap = CAPS[index].0;
-        }
-    });
-    ui.horizontal(|ui| {
-        property_label(ui, "Coins");
-        let at = JOINS
-            .iter()
-            .position(|(j, _)| *j == style.join)
-            .unwrap_or(0);
-        let names = JOINS.map(|(_, name)| name);
-        if let Some(index) = segmented(ui, "Coins", &names, at) {
-            style.join = JOINS[index].0;
-        }
-    });
-    ui.horizontal(|ui| {
-        property_label(ui, "Tirets");
-        let mut on = !style.dash.is_empty();
-        if theme::switch_row(ui, &mut on, "").changed() {
-            style.dash = if on {
-                vec![DEFAULT_DASH, DEFAULT_DASH]
-            } else {
-                Vec::new()
-            };
-        }
-        if let Some(length) = style.dash.first().copied() {
-            let mut length = length;
-            if ui
-                .add(
-                    egui::DragValue::new(&mut length)
-                        .range(0.5..=400.0)
-                        .speed(0.5)
-                        .suffix(" px"),
-                )
-                .changed()
-            {
-                style.dash = vec![length, length];
-            }
-        }
-    });
 }
 
 /// Colours of the next shapes: a switch per paint and its colour.
