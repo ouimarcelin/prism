@@ -124,3 +124,53 @@ fn the_effects_block_adds_pauses_and_removes_an_effect() {
     harness.run_steps(3);
     assert!(harness.query_by_label("Retirer l'effet").is_none());
 }
+
+#[test]
+fn the_states_list_adds_a_state_and_a_click_shows_another() {
+    let status = EngineStatus::default();
+    let mut panel = ControlPanel::new(Document::default(), Vec::new());
+    let mut themed = false;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 900.0))
+        .build_ui(|ui| {
+            if !themed {
+                prism_ui::apply_theme(ui.ctx());
+                themed = true;
+                return;
+            }
+            let frame = FrameInfo {
+                status: &status,
+                preview: None,
+                screens: &[],
+                output_screens: &[],
+                audio: Default::default(),
+                midi: Default::default(),
+            };
+            panel.ui(ui, &frame);
+        });
+    harness.run_steps(3);
+    harness.event(Event::Key {
+        key: Key::M,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.run_steps(1);
+    pointer(&mut harness, 150.0, 150.0, None);
+    pointer(&mut harness, 150.0, 150.0, Some(true));
+    pointer(&mut harness, 250.0, 220.0, None);
+    pointer(&mut harness, 350.0, 300.0, None);
+    pointer(&mut harness, 350.0, 300.0, Some(false));
+    harness.run_steps(3);
+    harness
+        .get_by_label("Ajouter un état, copie de celui qui s'affiche")
+        .click();
+    harness.run_steps(3);
+    harness.get_by_label("Afficher État 1").click();
+    harness.run_steps(3);
+    drop(harness);
+    let item = &panel.document().scenes()[0].items()[0];
+    assert_eq!(item.appearance.states().len(), 2);
+    assert_eq!(item.appearance.active(), 0, "the click showed the first");
+}

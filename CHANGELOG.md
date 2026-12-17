@@ -7,6 +7,7 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 
 ### Modifié
 
+- Panneau États (ADR 0073) : une ligne par état (couleur, nom modifiable sur place, retrait), clic pour l'afficher sur la sélection.
 - Effets de la scène (ADR 0072) : bouton « + » au catalogue, une ligne par effet (nom, réglages, œil, retrait) dans la disposition du panneau Apparence.
 - Apparence (ADR 0071) : blocs Remplissage et Tracé (code hexadécimal et opacité dans une pastille, œil, retrait, type de peinture, épaisseur, tirets, bouts et coins dépliables).
 - Dessins vectoriels (ADR 0070) : coller un SVG du presse-papier (groupes conservés, au milieu de la scène), copier en SVG pour les autres logiciels, importer des fichiers `.svg` (menu Fichier et glisser-déposer) ; Cmd+C, Cmd+X, Cmd+V marchent enfin au clavier.

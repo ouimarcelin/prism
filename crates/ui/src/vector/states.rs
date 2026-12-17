@@ -4,9 +4,8 @@
 use egui::{Color32, FontFamily, FontId, Sense, Stroke, pos2, vec2};
 use prism_core::vector::{Item, ItemId, Scene, State};
 
-use super::icons::{Glyph, icon_button};
+use super::icons::{Glyph, bare_icon_button};
 use super::layers::swatch;
-use super::section::property_label;
 use crate::theme;
 
 /// Adds a copy of the showing state at the end, named after its number,
@@ -20,10 +19,10 @@ pub(crate) fn add_state(item: &mut Item) -> usize {
     index
 }
 
-/// Removes the showing state; the last one cannot be removed. Returns
-/// whether a state was removed.
-pub(crate) fn remove_active(item: &mut Item) -> bool {
-    let index = item.appearance.active();
+/// Removes state `index`; the last one cannot be removed. The one showing
+/// stays the same state, or the nearest when it was the one removed.
+/// Returns whether a state was removed.
+pub(crate) fn remove_at(item: &mut Item, index: usize) -> bool {
     item.appearance.remove_state(index).is_ok()
 }
 
@@ -42,8 +41,10 @@ pub(crate) fn show_state(scene: &mut Scene, ids: &[ItemId], index: usize) -> boo
     changed
 }
 
-/// The strip: one chip per state of the first selected item, with a dot of
-/// its fill, then `+` and `−`, and the name of the one showing.
+/// The list of states of the first selected item: a "+" at the right of a
+/// first row, then one row per state with the colour of its fill and its
+/// name, and a "−" to remove it. Clicking a row shows that state on the
+/// whole selection; the name of the one showing is edited in place.
 pub(crate) fn states_strip(ui: &mut egui::Ui, scene: &mut Scene, ids: &[ItemId]) {
     let Some(first) = ids.first().copied() else {
         return;
@@ -52,111 +53,133 @@ pub(crate) fn states_strip(ui: &mut egui::Ui, scene: &mut Scene, ids: &[ItemId])
         return;
     };
     let palette = theme::palette(ui);
-    let chips: Vec<(String, Option<Color32>)> = item
+    let rows: Vec<Option<Color32>> = item
         .appearance
         .states()
         .iter()
-        .map(|s| (s.name.clone(), swatch(s.fill.as_ref(), palette)))
+        .map(|s| swatch(s.fill.as_ref(), palette))
         .collect();
     let active = item.appearance.active();
-    let count = chips.len();
+    let count = rows.len();
     let mut shown = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-        for (index, (name, dot)) in chips.iter().enumerate() {
-            if chip(ui, name, *dot, index == active).clicked() {
+    let mut remove = None;
+    let mut add = false;
+
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Un clic affiche un état").color(palette.text_tertiary));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            add = bare_icon_button(
+                ui,
+                Glyph::Plus,
+                "Ajouter un état, copie de celui qui s'affiche",
+                true,
+            )
+            .clicked();
+        });
+    });
+    for (index, dot) in rows.iter().enumerate() {
+        let on = index == active;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+            let width = ui.available_width() - theme::CONTROL_HEIGHT - theme::SPACE_2;
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(width, theme::CONTROL_HEIGHT), Sense::click());
+            let name = scene
+                .find(first)
+                .and_then(|i| i.appearance.states().get(index).map(|s| s.name.clone()))
+                .unwrap_or_default();
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::SelectableLabel,
+                    true,
+                    on,
+                    format!("Afficher {name}"),
+                )
+            });
+            if response.clicked() && !on {
                 shown = Some(index);
             }
-        }
-        if icon_button(
-            ui,
-            Glyph::Plus,
-            "Ajouter un état, copie de celui qui s'affiche",
-            true,
-        )
-        .clicked()
-            && let Some(item) = scene.find_mut(first)
-        {
-            add_state(item);
-        }
-        if icon_button(ui, Glyph::Minus, "Retirer l'état qui s'affiche", count > 1).clicked()
-            && let Some(item) = scene.find_mut(first)
-        {
-            remove_active(item);
-        }
-    });
+            let fill = if on || response.hovered() {
+                palette.bg_tertiary
+            } else {
+                palette.bg_secondary
+            };
+            let painter = ui.painter();
+            painter.rect_filled(rect, theme::RADIUS, fill);
+            if on {
+                painter.rect_stroke(
+                    rect,
+                    theme::RADIUS,
+                    Stroke::new(1.0, palette.brand),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let centre = pos2(rect.left() + 14.0, rect.center().y);
+            match dot {
+                Some(color) => {
+                    painter.circle_filled(centre, 5.0, *color);
+                    painter.circle_stroke(
+                        centre,
+                        5.0,
+                        Stroke::new(1.0, Color32::from_white_alpha(70)),
+                    );
+                }
+                None => {
+                    painter.circle_stroke(centre, 4.5, Stroke::new(1.0, palette.text_tertiary));
+                }
+            }
+            let text_rect = egui::Rect::from_min_max(
+                pos2(rect.left() + 26.0, rect.top()),
+                pos2(rect.right() - 6.0, rect.bottom()),
+            );
+            if on {
+                if let Some(state) = scene
+                    .find_mut(first)
+                    .and_then(|i| i.appearance.states_mut().get_mut(index))
+                {
+                    let mut inner = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(text_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    inner.add(
+                        egui::TextEdit::singleline(&mut state.name)
+                            .frame(egui::Frame::new())
+                            .desired_width(text_rect.width()),
+                    );
+                }
+            } else {
+                painter.text(
+                    pos2(text_rect.left(), rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    &name,
+                    FontId::new(theme::SIZE_BODY, FontFamily::Proportional),
+                    palette.text,
+                );
+            }
+            if bare_icon_button(ui, Glyph::Minus, "Retirer l'état", count > 1).clicked() {
+                remove = Some(index);
+            }
+        });
+    }
+    if add && let Some(item) = scene.find_mut(first) {
+        add_state(item);
+    }
+    if let Some(index) = remove
+        && let Some(item) = scene.find_mut(first)
+    {
+        remove_at(item, index);
+    }
     if let Some(index) = shown {
         show_state(scene, ids, index);
     }
-    if let Some(item) = scene.find_mut(first) {
-        let index = item.appearance.active();
-        if let Some(state) = item.appearance.states_mut().get_mut(index) {
-            ui.horizontal(|ui| {
-                property_label(ui, "Nom");
-                ui.add_sized(
-                    [ui.available_width(), theme::CONTROL_HEIGHT],
-                    egui::TextEdit::singleline(&mut state.name),
-                );
-            });
-        }
-    }
-}
-
-/// One state as a chip: the colour of its fill, then its name.
-fn chip(ui: &mut egui::Ui, name: &str, dot: Option<Color32>, on: bool) -> egui::Response {
-    let palette = theme::palette(ui);
-    let galley = ui.painter().layout_no_wrap(
-        name.to_owned(),
-        FontId::new(theme::SIZE_BODY, FontFamily::Proportional),
-        if on { Color32::WHITE } else { palette.text },
-    );
-    let width = 8.0 + 10.0 + 6.0 + galley.size().x + 10.0;
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(width, theme::CONTROL_HEIGHT), Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, name.to_owned())
-    });
-    let fill = if on {
-        palette.brand
-    } else if response.hovered() {
-        palette.bg_tertiary
-    } else {
-        palette.bg_secondary
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, theme::RADIUS, fill);
-    let centre = pos2(rect.left() + 8.0 + 5.0, rect.center().y);
-    match dot {
-        Some(color) => {
-            painter.circle_filled(centre, 5.0, color);
-            painter.circle_stroke(centre, 5.0, Stroke::new(1.0, Color32::from_white_alpha(70)));
-        }
-        None => {
-            painter.circle_stroke(centre, 4.5, Stroke::new(1.0, palette.text_tertiary));
-        }
-    }
-    let text_color = if on { Color32::WHITE } else { palette.text };
-    painter.galley(
-        pos2(centre.x + 11.0, rect.center().y - galley.size().y / 2.0),
-        galley,
-        text_color,
-    );
-    if response.has_focus() {
-        painter.rect_stroke(
-            rect,
-            theme::RADIUS,
-            Stroke::new(1.5, palette.brand_text),
-            egui::StrokeKind::Outside,
-        );
-    }
-    response
 }
 
 #[cfg(test)]
 mod tests {
     use prism_core::vector::{Anchor, Pos, Scene};
 
-    use super::{add_state, remove_active, show_state};
+    use super::{add_state, remove_at, show_state};
 
     fn scene_of(n: usize) -> (Scene, Vec<prism_core::vector::ItemId>) {
         let mut scene = Scene::new("t");
@@ -189,11 +212,23 @@ mod tests {
     fn the_last_state_cannot_be_removed() {
         let (mut scene, ids) = scene_of(1);
         let item = scene.find_mut(ids[0]).unwrap();
-        assert!(!remove_active(item));
+        assert!(!remove_at(item, 0));
         add_state(item);
-        assert!(remove_active(item));
+        assert!(remove_at(item, 1));
         assert_eq!(item.appearance.states().len(), 1);
         assert_eq!(item.appearance.active(), 0);
+    }
+
+    #[test]
+    fn removing_a_state_before_the_showing_one_keeps_the_same_state_showing() {
+        let (mut scene, ids) = scene_of(1);
+        let item = scene.find_mut(ids[0]).unwrap();
+        add_state(item);
+        add_state(item);
+        item.appearance.states_mut()[2].name = "Le bon".to_owned();
+        assert_eq!(item.appearance.active(), 2);
+        assert!(remove_at(item, 0));
+        assert_eq!(item.appearance.active_state().name, "Le bon");
     }
 
     #[test]
