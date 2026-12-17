@@ -24,20 +24,9 @@ impl Frame {
     }
 }
 
-/// The arrow of the selection tools.
-const ARROW: [(f32, f32); 7] = [
-    (3.5, 2.0),
-    (3.5, 13.0),
-    (6.2, 10.4),
-    (8.2, 14.6),
-    (10.2, 13.6),
-    (8.2, 9.6),
-    (11.8, 9.6),
-];
-
-/// The nib of the pen: a kite with a rounded flank, from the icon set
-/// drawn for the toolbox.
-const NIB: [(f32, f32); 6] = [
+/// The kite of the icon set drawn for the toolbox, with a rounded flank:
+/// the pointer of the selection tools, and the body of the pen.
+const KITE: [(f32, f32); 6] = [
     (3.45, 0.0),
     (8.5, 4.0),
     (12.85, 9.1),
@@ -45,10 +34,42 @@ const NIB: [(f32, f32); 6] = [
     (3.45, 13.0),
     (3.15, 6.5),
 ];
-/// The square cut out of the nib, tilted with it.
-const NIB_HOLE: [(f32, f32); 4] = [(5.45, 12.1), (6.95, 8.4), (10.75, 9.9), (9.25, 13.7)];
-/// The small square left in the middle of the cut.
-const NIB_DOT: [(f32, f32); 4] = [(6.75, 11.5), (7.55, 9.6), (9.45, 10.4), (8.65, 12.4)];
+/// The square cut out of the kite, tilted with it.
+const KITE_HOLE: [(f32, f32); 4] = [(5.45, 12.1), (6.95, 8.4), (10.75, 9.9), (9.25, 13.7)];
+/// The small square left in the middle of the cut: a point.
+const KITE_DOT: [(f32, f32); 4] = [(6.75, 11.5), (7.55, 9.6), (9.45, 10.4), (8.65, 12.4)];
+
+/// The same points seen from below: the kite of the pen turned upside down,
+/// so that its tip is at the bottom left, like a nib.
+fn flipped(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    points.iter().map(|(x, y)| (*x, 15.9 - y)).collect()
+}
+
+/// A kite with a square cut out of it (in the colour of what is behind) and,
+/// when given, a small square left inside the cut.
+fn kite(
+    painter: &Painter,
+    frame: &Frame,
+    body: &[(f32, f32)],
+    cut: &[(f32, f32)],
+    dot: Option<&[(f32, f32)]>,
+    color: Color32,
+    hole: Color32,
+) {
+    painter.add(Shape::convex_polygon(
+        frame.points(body),
+        color,
+        Stroke::NONE,
+    ));
+    painter.add(Shape::convex_polygon(frame.points(cut), hole, Stroke::NONE));
+    if let Some(dot) = dot {
+        painter.add(Shape::convex_polygon(
+            frame.points(dot),
+            color,
+            Stroke::NONE,
+        ));
+    }
+}
 
 /// Draws the icon of `tool` inside `rect`, in `color` (`hole` is the colour
 /// of what is behind, for the small holes of some icons).
@@ -61,32 +82,34 @@ pub(crate) fn paint(painter: &Painter, tool: Tool, rect: Rect, color: Color32, h
     };
     let line = Stroke::new((1.4 * scale).max(1.2), color);
     match tool {
-        Tool::Selection => {
-            painter.add(Shape::convex_polygon(
-                frame.points(&ARROW),
-                color,
-                Stroke::NONE,
-            ));
-        }
-        Tool::Direct => {
-            painter.add(Shape::closed_line(frame.points(&ARROW), line));
-        }
+        // Selection: the kite with a hollow square, the whole object.
+        Tool::Selection => kite(painter, &frame, &KITE, &KITE_HOLE, None, color, hole),
+        // Direct selection: the same with a point left in the cut.
+        Tool::Direct => kite(
+            painter,
+            &frame,
+            &KITE,
+            &KITE_HOLE,
+            Some(&KITE_DOT),
+            color,
+            hole,
+        ),
+        // Pen: the same family turned into a nib: the tip at the bottom,
+        // the cut near the top, and the slit that runs from it to the tip.
         Tool::Pen => {
-            painter.add(Shape::convex_polygon(
-                frame.points(&NIB),
+            kite(
+                painter,
+                &frame,
+                &flipped(&KITE),
+                &flipped(&KITE_HOLE),
+                None,
                 color,
-                Stroke::NONE,
-            ));
-            painter.add(Shape::convex_polygon(
-                frame.points(&NIB_HOLE),
                 hole,
-                Stroke::NONE,
-            ));
-            painter.add(Shape::convex_polygon(
-                frame.points(&NIB_DOT),
-                color,
-                Stroke::NONE,
-            ));
+            );
+            painter.line_segment(
+                [frame.at(5.9, 8.2), frame.at(3.9, 14.6)],
+                Stroke::new(1.3 * scale, hole),
+            );
         }
         Tool::Rectangle => {
             painter.rect_stroke(

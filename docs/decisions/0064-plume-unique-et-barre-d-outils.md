@@ -22,8 +22,8 @@ Seuls les tracés sélectionnés (et visibles, non verrouillés) sont éditables
 
 Retirés : outils `AddAnchor`, `DeleteAnchor`, `ConvertAnchor` et les touches `+`, `−`, `Maj+C` (`Cmd+plus` et `Cmd+moins` zooment toujours).
 
-**Barre d'outils.** Boutons de 36 pt, icônes de 24 pt, trois groupes (sélection ; plume, rectangle, ellipse ; main, zoom), infobulle à deux lignes (nom, effet), couleurs du fond et du contour des prochaines formes en bas (clic : choisir, clic droit : aucun). Icônes de la plume, du rectangle et de l'ellipse redessinées d'après les icônes fournies, au peintre sur la grille 16 × 16.
+**Barre d'outils.** Boutons de 36 pt, icônes de 24 pt, trois groupes (sélection ; plume, rectangle, ellipse ; main, zoom), infobulle à deux lignes (nom, effet), couleurs du fond et du contour des prochaines formes en bas (clic : choisir, clic droit : aucun). Icônes redessinées d'après la famille fournie, au peintre sur la grille 16 × 16 : sélection = cerf-volant au carré creux, sélection directe = le même avec un point au centre du carré, plume = le même retourné en plume (pointe en bas, fente jusqu'à la pointe) pour rester cohérente avec les deux premiers, rectangle et ellipse en traits épais.
 
 ## Reporté
 
-Outil texte (icône « T » fournie, pas d'outil derrière). Seconde plume de l'image (sans point central) : non utilisée. Anneau de surbrillance sur le point visé.
+Outil texte (icône « T » fournie, pas d'outil derrière). Anneau de surbrillance sur le point visé.
