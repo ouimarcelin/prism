@@ -19,6 +19,12 @@ pub const PREVIEW_SIZE: (u32, u32) = (128, 72);
 /// for the ones that grow from nothing to show something.
 const PREVIEW_TIME: f64 = 3.0;
 
+/// Pictures per generator: the still, then the moments after it.
+pub const PREVIEW_FRAMES: usize = 16;
+
+/// Seconds of the animation between two pictures.
+pub const PREVIEW_STEP: f64 = 0.125;
+
 /// The picture of one generator.
 #[derive(Clone, Debug)]
 pub struct GeneratorPreview {
@@ -26,8 +32,12 @@ pub struct GeneratorPreview {
     pub kind: &'static str,
     /// Width and height in pixels.
     pub size: (u32, u32),
-    /// Pixels row by row from the top, 8-bit RGBA, over black.
+    /// The still picture: pixels row by row from the top, 8-bit RGBA, over
+    /// black. The first of `frames`.
     pub rgba: Vec<u8>,
+    /// The picture then the moments that follow it, [`PREVIEW_STEP`]
+    /// seconds apart, for showing the generator move.
+    pub frames: Vec<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -71,7 +81,10 @@ fn draw_all(shared: &Shared) {
     };
     let renderer = EffectRenderer::new(&gpu.device);
     for info in GENERATORS {
-        let Some(rgba) = draw_one(&gpu, &renderer, info.kind) else {
+        let Some(frames) = draw_one(&gpu, &renderer, info.kind) else {
+            continue;
+        };
+        let Some(rgba) = frames.first().cloned() else {
             continue;
         };
         if let Ok(mut done) = shared.done.lock() {
@@ -79,12 +92,13 @@ fn draw_all(shared: &Shared) {
                 kind: info.kind,
                 size: PREVIEW_SIZE,
                 rgba,
+                frames,
             }));
         }
     }
 }
 
-fn draw_one(gpu: &Gpu, renderer: &EffectRenderer, kind: &str) -> Option<Vec<u8>> {
+fn draw_one(gpu: &Gpu, renderer: &EffectRenderer, kind: &str) -> Option<Vec<Vec<u8>>> {
     let (width, height) = PREVIEW_SIZE;
     let input = pixels_texture(&gpu.device, &gpu.queue, 1, 1, &[[0.0; 4]]);
     let input_view = input.create_view(&wgpu::TextureViewDescriptor::default());
@@ -110,10 +124,16 @@ fn draw_one(gpu: &Gpu, renderer: &EffectRenderer, kind: &str) -> Option<Vec<u8>>
         "Prism".clone_into(&mut effect.text);
     }
     let mut chain = EffectChain::default();
-    // A generator with memory needs a few frames to fill its picture.
-    let frames = 8;
-    for frame in 0..frames {
-        let seconds = PREVIEW_TIME + f64::from(frame) / 30.0;
+    // A generator with memory needs a few frames to fill its picture, then
+    // the pictures follow one another in time.
+    let warm_up = 8;
+    let mut frames = Vec::with_capacity(PREVIEW_FRAMES);
+    for step in 0..warm_up + PREVIEW_FRAMES {
+        let seconds = if step < warm_up {
+            PREVIEW_TIME + f64::from(step as u32) / 30.0
+        } else {
+            PREVIEW_TIME + (step - warm_up) as f64 * PREVIEW_STEP
+        };
         let time = FrameTime {
             seconds,
             beat: seconds * 2.0,
@@ -139,16 +159,20 @@ fn draw_one(gpu: &Gpu, renderer: &EffectRenderer, kind: &str) -> Option<Vec<u8>>
         if !written {
             return None;
         }
+        if step < warm_up {
+            continue;
+        }
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let pixels = read_texture(&gpu.device, &gpu.queue, &target).ok()?;
+        frames.push(
+            pixels
+                .iter()
+                .flat_map(|p| {
+                    let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    [byte(p[0]), byte(p[1]), byte(p[2]), 255]
+                })
+                .collect(),
+        );
     }
-    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-    let pixels = read_texture(&gpu.device, &gpu.queue, &target).ok()?;
-    Some(
-        pixels
-            .iter()
-            .flat_map(|p| {
-                let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
-                [byte(p[0]), byte(p[1]), byte(p[2]), 255]
-            })
-            .collect(),
-    )
+    Some(frames)
 }

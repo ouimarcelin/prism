@@ -17,9 +17,10 @@ const CARD_WIDTH: f32 = 104.0;
 /// Pictures per row.
 const COLUMNS: usize = 4;
 
-/// The pictures uploaded to the interface so far, by generator kind.
+/// The pictures uploaded to the interface so far, by generator kind and
+/// moment. A moment is uploaded when first shown.
 #[derive(Clone, Default)]
-struct Textures(Arc<Mutex<HashMap<&'static str, TextureHandle>>>);
+struct Textures(Arc<Mutex<HashMap<(&'static str, usize), TextureHandle>>>);
 
 impl Textures {
     fn of(ctx: &egui::Context) -> Self {
@@ -33,32 +34,52 @@ impl Textures {
     }
 }
 
-/// The picture of generator `kind`, once drawn. Uploads the pictures that
-/// came in since the last call, and asks for another frame while some are
-/// missing and `wanted`.
+/// The still picture of generator `kind`, once drawn. Asks for another frame
+/// while pictures are missing and `wanted`.
 pub(crate) fn picture(ctx: &egui::Context, kind: &str, wanted: bool) -> Option<TextureHandle> {
+    picture_at(ctx, kind, 0, wanted)
+}
+
+/// Moment `frame` of generator `kind` (0 is the still), once drawn.
+pub(crate) fn picture_at(
+    ctx: &egui::Context,
+    kind: &str,
+    frame: usize,
+    wanted: bool,
+) -> Option<TextureHandle> {
     let (ready, finished): (Vec<Arc<GeneratorPreview>>, bool) = generator_previews();
-    let textures = Textures::of(ctx);
-    let Ok(mut map) = textures.0.lock() else {
-        return None;
-    };
-    for preview in ready {
-        map.entry(preview.kind).or_insert_with(|| {
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [preview.size.0 as usize, preview.size.1 as usize],
-                &preview.rgba,
-            );
-            ctx.load_texture(
-                format!("generator {}", preview.kind),
-                image,
-                TextureOptions::LINEAR,
-            )
-        });
-    }
     if wanted && !finished {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
-    map.get(kind).cloned()
+    let preview = ready.iter().find(|p| p.kind == kind)?;
+    let frame = frame.min(preview.frames.len().saturating_sub(1));
+    let pixels = preview.frames.get(frame)?;
+    let textures = Textures::of(ctx);
+    let mut map = textures.0.lock().ok()?;
+    Some(
+        map.entry((preview.kind, frame))
+            .or_insert_with(|| {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [preview.size.0 as usize, preview.size.1 as usize],
+                    pixels,
+                );
+                ctx.load_texture(
+                    format!("generator {} {frame}", preview.kind),
+                    image,
+                    TextureOptions::LINEAR,
+                )
+            })
+            .clone(),
+    )
+}
+
+/// Which moment to show at `seconds`: forward then backward, so the loop has
+/// no jump.
+fn ping_pong(seconds: f64) -> usize {
+    let frames = prism_engine::PREVIEW_FRAMES;
+    let period = (2 * frames).saturating_sub(2).max(1);
+    let at = (seconds / prism_engine::PREVIEW_STEP) as usize % period;
+    if at < frames { at } else { period - at }
 }
 
 /// Draws `texture`, or an empty frame while it is not there, in `rect`.
@@ -181,7 +202,6 @@ fn choices(ui: &mut egui::Ui, id: &str, generator: &mut Effect) -> bool {
             for row in shown.chunks(COLUMNS) {
                 ui.horizontal(|ui| {
                     for info in row {
-                        let texture = picture(ui.ctx(), info.kind, true);
                         let height = CARD_WIDTH * 9.0 / 16.0;
                         let (rect, response) =
                             ui.allocate_exact_size(vec2(CARD_WIDTH, height + 18.0), Sense::click());
@@ -192,6 +212,14 @@ fn choices(ui: &mut egui::Ui, id: &str, generator: &mut Effect) -> bool {
                                 info.label.to_owned(),
                             )
                         });
+                        // Under the pointer, the generator moves.
+                        let texture = if response.hovered() {
+                            ui.ctx().request_repaint();
+                            let frame = ping_pong(ui.input(|i| i.time));
+                            picture_at(ui.ctx(), info.kind, frame, true)
+                        } else {
+                            picture(ui.ctx(), info.kind, true)
+                        };
                         let art = egui::Rect::from_min_size(rect.min, vec2(CARD_WIDTH, height));
                         draw_picture(ui, art, texture.as_ref(), 4.0);
                         let selected = info.kind == generator.kind;

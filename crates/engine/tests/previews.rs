@@ -19,6 +19,7 @@ fn every_generator_gets_a_picture_that_shows_something() {
     }
     assert!(finished, "all the generators were drawn in time");
     let mut blank = Vec::new();
+    let mut moving = 0;
     for info in GENERATORS {
         let Some(picture) = done.iter().find(|p| p.kind == info.kind) else {
             panic!("{} has no picture", info.kind);
@@ -28,6 +29,11 @@ fn every_generator_gets_a_picture_that_shows_something() {
             picture.rgba.len(),
             (PREVIEW_SIZE.0 * PREVIEW_SIZE.1 * 4) as usize
         );
+        assert_eq!(picture.frames.len(), prism_engine::PREVIEW_FRAMES);
+        assert_eq!(picture.frames[0], picture.rgba);
+        if picture.frames[0] != picture.frames[picture.frames.len() / 2] {
+            moving += 1;
+        }
         let lit = picture
             .rgba
             .as_chunks::<4>()
@@ -43,5 +49,10 @@ fn every_generator_gets_a_picture_that_shows_something() {
     assert!(
         blank.len() <= GENERATORS.len() / 10,
         "too many blank pictures: {blank:?}"
+    );
+    assert!(
+        moving > GENERATORS.len() / 2,
+        "most generators move over the pictures: {moving} of {}",
+        GENERATORS.len()
     );
 }

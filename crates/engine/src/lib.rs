@@ -26,5 +26,7 @@ mod worker;
 
 pub use engine::{Command, Engine, EngineState, Output, OutputImages, ProgramOutput};
 pub use live::{cameras, ndi_sources, ndi_status, spout_senders, syphon_servers};
-pub use previews::{GeneratorPreview, PREVIEW_SIZE, generator_previews};
+pub use previews::{
+    GeneratorPreview, PREVIEW_FRAMES, PREVIEW_SIZE, PREVIEW_STEP, generator_previews,
+};
 pub use status::{EngineStatus, FrameSteps, Hitch};
