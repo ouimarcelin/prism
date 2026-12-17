@@ -87,7 +87,7 @@ pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, sce
     let fills_changed = edited.fills != before.fills || edited.hidden_fills != before.hidden_fills;
     let strokes_changed =
         edited.strokes != before.strokes || edited.hidden_strokes != before.hidden_strokes;
-    for id in ids {
+    for &id in &ids {
         let Some(item) = scene.find_mut(id) else {
             continue;
         };
@@ -105,12 +105,45 @@ pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, sce
             item.appearance.stroke_style = style.clone();
         }
     }
+    if let Some(what) = super::random::take(ui.ctx()) {
+        randomise(scene, &ids, what);
+    }
     // The next shapes look like the one just edited, when it is a colour.
     if let Some(Paint::Solid { color }) = edited.fill() {
         editor.style.fill = Some(*color);
     }
     if let Some(Paint::Solid { color }) = edited.stroke() {
         editor.style.stroke = Some(*color);
+    }
+}
+
+/// Draws, for each of `ids`, a value of its own for what was asked.
+fn randomise(scene: &mut Scene, ids: &[ItemId], what: super::random::Ask) {
+    use super::random::Ask;
+    let dice = super::random::Dice::new();
+    for id in ids {
+        let Some(item) = scene.find_mut(*id) else {
+            continue;
+        };
+        match what {
+            Ask::StrokeWidth => {
+                item.appearance.stroke_style.width = (dice.between(0.0, 24.0) * 2.0).round() / 2.0;
+            }
+            Ask::PaintOpacity(stack, index) => {
+                if let Some(Paint::Solid { color }) =
+                    item.appearance.active_state_mut().paint_mut(stack, index)
+                {
+                    color[3] = (dice.unit() * 100.0).round() / 100.0;
+                }
+            }
+            Ask::GradientAngle(stack, index) => {
+                if let Some(Paint::Gradient(gradient)) =
+                    item.appearance.active_state_mut().paint_mut(stack, index)
+                {
+                    gradient.angle = (dice.between(0.0, 360.0)).round();
+                }
+            }
+        }
     }
 }
 
@@ -210,4 +243,102 @@ fn style_editor(
                 .suffix(" px"),
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use prism_core::vector::{Anchor, Appearance, Gradient, Pos};
+
+    use super::super::random::Ask;
+    use super::*;
+
+    fn scene_of(count: usize, fill: Paint) -> (Scene, Vec<ItemId>) {
+        let mut scene = Scene::new("s");
+        let ids = (0..count)
+            .map(|k| {
+                let x = 50.0 * k as f32;
+                let corners = [(x, 0.0), (x + 40.0, 0.0), (x + 40.0, 40.0), (x, 40.0)]
+                    .map(|(x, y)| Anchor::corner(Pos::new(x, y)))
+                    .to_vec();
+                let id = scene.add_shape(None, "s", corners, true).unwrap();
+                let stroke = Paint::Solid {
+                    color: [0.0, 0.0, 0.0, 1.0],
+                };
+                scene.find_mut(id).unwrap().appearance =
+                    Appearance::new(Some(fill.clone()), Some(stroke));
+                id
+            })
+            .collect();
+        (scene, ids)
+    }
+
+    fn all_differ(values: &[f32]) -> bool {
+        values.iter().any(|v| (v - values[0]).abs() > 1e-4)
+    }
+
+    #[test]
+    fn random_width_and_opacity_give_each_item_its_own_value() {
+        let (mut scene, ids) = scene_of(
+            8,
+            Paint::Solid {
+                color: [1.0, 0.0, 0.0, 1.0],
+            },
+        );
+        randomise(&mut scene, &ids, Ask::StrokeWidth);
+        let widths: Vec<f32> = ids
+            .iter()
+            .map(|id| scene.find(*id).unwrap().appearance.stroke_style.width)
+            .collect();
+        assert!(all_differ(&widths), "{widths:?}");
+        assert!(widths.iter().all(|w| (0.0..=24.0).contains(w)));
+
+        randomise(&mut scene, &ids, Ask::PaintOpacity(Stack::Fills, 0));
+        let alphas: Vec<f32> = ids
+            .iter()
+            .map(
+                |id| match scene.find(*id).unwrap().appearance.active_state().fill() {
+                    Some(Paint::Solid { color }) => color[3],
+                    _ => panic!("a colour"),
+                },
+            )
+            .collect();
+        assert!(all_differ(&alphas), "{alphas:?}");
+        // The outline's colour is untouched.
+        assert!(matches!(
+            scene.find(ids[0]).unwrap().appearance.active_state().stroke(),
+            Some(Paint::Solid { color }) if color[3] == 1.0
+        ));
+    }
+
+    #[test]
+    fn random_angle_only_touches_gradients() {
+        let gradient = Gradient {
+            stops: vec![(0.0, [1.0, 0.0, 0.0, 1.0]), (1.0, [0.0, 0.0, 1.0, 1.0])],
+            angle: 0.0,
+        };
+        let (mut scene, ids) = scene_of(8, Paint::Gradient(gradient));
+        randomise(&mut scene, &ids, Ask::GradientAngle(Stack::Fills, 0));
+        let angles: Vec<f32> = ids
+            .iter()
+            .map(
+                |id| match scene.find(*id).unwrap().appearance.active_state().fill() {
+                    Some(Paint::Gradient(g)) => g.angle,
+                    _ => panic!("a gradient"),
+                },
+            )
+            .collect();
+        assert!(all_differ(&angles), "{angles:?}");
+        // A stack with no gradient there changes nothing.
+        let (mut plain, plain_ids) = scene_of(2, Paint::Solid { color: [1.0; 4] });
+        randomise(&mut plain, &plain_ids, Ask::GradientAngle(Stack::Fills, 0));
+        assert!(matches!(
+            plain
+                .find(plain_ids[0])
+                .unwrap()
+                .appearance
+                .active_state()
+                .fill(),
+            Some(Paint::Solid { .. })
+        ));
+    }
 }

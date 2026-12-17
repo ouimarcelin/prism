@@ -2,7 +2,7 @@
 //! or an animated source (generator, camera, file).
 
 use egui::Color32;
-use prism_core::vector::{Gradient, Paint};
+use prism_core::vector::{Gradient, Paint, Stack};
 use prism_core::{Effect, MediaSource};
 use prism_fx::find_generator;
 
@@ -142,13 +142,25 @@ pub(crate) fn paint_details(ui: &mut egui::Ui, id: &str, paint: &mut Paint) -> b
             });
             ui.horizontal(|ui| {
                 super::section::property_label(ui, "Angle");
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut gradient.angle)
-                            .suffix("°")
-                            .speed(1.0),
-                    )
-                    .changed();
+                let angle = ui.add(
+                    egui::DragValue::new(&mut gradient.angle)
+                        .suffix("°")
+                        .speed(1.0),
+                );
+                changed |= angle.changed();
+                // `id` reads "<fills|strokes>-<owner>-<index>".
+                let mut parts = id.split('-');
+                let stack = if parts.next() == Some("fills") {
+                    Stack::Fills
+                } else {
+                    Stack::Strokes
+                };
+                let index = parts.nth(1).and_then(|i| i.parse().ok());
+                if super::random::random_menu(&angle)
+                    && let Some(index) = index
+                {
+                    super::random::ask(ui.ctx(), super::random::Ask::GradientAngle(stack, index));
+                }
             });
         }
         Paint::Source { source } => match source {

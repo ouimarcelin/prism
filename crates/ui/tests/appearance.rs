@@ -509,3 +509,67 @@ fn changing_the_layer_settings_of_a_scene_keeps_the_scenes_stacked_with_it() {
         prism_core::BlendMode::Multiply
     );
 }
+
+#[test]
+fn random_on_the_opacity_of_a_selection_gives_each_item_its_own_value() {
+    use prism_core::vector::{Anchor, Pos, Scene};
+    let status = EngineStatus::default();
+    let mut scene = Scene::new("Un");
+    for k in 0..4 {
+        let x = 10.0 + 60.0 * k as f32;
+        let corners = [(x, 10.0), (x + 40.0, 10.0), (x + 40.0, 50.0), (x, 50.0)]
+            .map(|(x, y)| Anchor::corner(Pos::new(x, y)))
+            .to_vec();
+        scene.add_shape(None, "s", corners, true).unwrap();
+    }
+    let mut document = Document::default();
+    document.set_scenes(vec![scene]);
+    let mut panel = ControlPanel::new(document, Vec::new());
+    let mut themed = false;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1300.0, 900.0))
+        .build_ui(|ui| {
+            if !themed {
+                prism_ui::apply_theme(ui.ctx());
+                themed = true;
+                return;
+            }
+            let frame = FrameInfo {
+                status: &status,
+                preview: None,
+                screens: &[],
+                output_screens: &[],
+                audio: Default::default(),
+                midi: Default::default(),
+            };
+            panel.ui(ui, &frame);
+        });
+    harness.run_steps(3);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run_steps(4);
+    harness
+        .get_all_by_role(egui::accesskit::Role::Slider)
+        .next()
+        .unwrap()
+        .click_secondary();
+    harness.run_steps(4);
+    harness
+        .render()
+        .unwrap()
+        .save("/private/tmp/claude-501/s/792086774293/scratchpad/rand.png")
+        .unwrap();
+    harness.get_by_label("Aléatoire").click();
+    harness.run_steps(4);
+    drop(harness);
+    let opacities: Vec<f32> = panel.document().scenes()[0]
+        .items()
+        .iter()
+        .map(|item| item.opacity.get())
+        .collect();
+    assert_eq!(opacities.len(), 4);
+    let first = opacities[0];
+    assert!(
+        opacities.iter().any(|o| (o - first).abs() > 1e-3),
+        "each item has its own opacity: {opacities:?}"
+    );
+}

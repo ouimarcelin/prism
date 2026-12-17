@@ -268,23 +268,42 @@ fn selection_controls(ui: &mut egui::Ui, workspace: &mut Workspace, scene: &mut 
     let mut opacity = first.map_or(100.0, |item| item.opacity.get() * 100.0);
     let mut blend = first.map_or(BlendMode::Normal, |item| item.blend_mode);
     let (before_opacity, before_blend) = (opacity, blend);
+    let mut randomise = false;
     ui.add_enabled_ui(enabled, |ui| {
         ui.horizontal(|ui| {
             super::blend_picker::blend_picker(ui, "layer-blend", &mut blend, 104.0, false)
                 .on_hover_text("Mode de fusion de la sélection");
             ui.spacing_mut().slider_width = (ui.available_width() - 60.0).max(48.0);
-            ui.add(
+            let slider = ui.add(
                 egui::Slider::new(&mut opacity, 0.0..=100.0)
                     .fixed_decimals(0)
                     .suffix(" %"),
-            )
-            .on_hover_text("Opacité de la sélection");
+            );
+            // A right click opens the menu: it does not move the slider.
+            if super::random::right_gesture(ui, slider.rect) {
+                opacity = before_opacity;
+            }
+            slider.clone().on_hover_text("Opacité de la sélection");
+            randomise = super::random::random_menu(&slider);
         });
     });
-    if opacity != before_opacity || blend != before_blend {
+    if randomise {
+        // Each item gets an opacity of its own.
+        let dice = super::random::Dice::new();
         for id in &ids {
             if let Some(item) = scene.find_mut(*id) {
-                if opacity != before_opacity {
+                item.opacity = Unit::new((dice.unit() * 100.0).round() / 100.0);
+            }
+        }
+        return;
+    }
+    // The slider rounds to whole percents: only a real move counts, or the
+    // value of the first item would flatten the others.
+    let moved = (opacity - before_opacity).abs() > 0.25;
+    if moved || blend != before_blend {
+        for id in &ids {
+            if let Some(item) = scene.find_mut(*id) {
+                if moved {
                     item.opacity = Unit::new(opacity / 100.0);
                 }
                 if blend != before_blend {

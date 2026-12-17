@@ -286,17 +286,23 @@ fn pill(ui: &mut egui::Ui, at: (&str, u64, usize), paint: &mut Paint) {
                 }
                 divider(ui, palette.border);
                 let mut percent = color[3] * 100.0;
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut percent)
-                            .range(0.0..=100.0)
-                            .speed(0.5)
-                            .max_decimals(0)
-                            .suffix(" %"),
-                    )
-                    .changed()
-                {
+                let opacity = ui.add(
+                    egui::DragValue::new(&mut percent)
+                        .range(0.0..=100.0)
+                        .speed(0.5)
+                        .max_decimals(0)
+                        .suffix(" %"),
+                );
+                if opacity.changed() {
                     color[3] = percent / 100.0;
+                }
+                if super::random::random_menu(&opacity) {
+                    let stack = if at.0 == "fills" {
+                        Stack::Fills
+                    } else {
+                        Stack::Strokes
+                    };
+                    super::random::ask(ui.ctx(), super::random::Ask::PaintOpacity(stack, at.2));
                 }
             }
             other => {
@@ -401,13 +407,16 @@ pub(crate) fn stroke_rows(ui: &mut egui::Ui, style: &mut StrokeStyle, off: bool)
                             1.0,
                         );
                         response.on_hover_text("Épaisseur");
-                        ui.add(
+                        let width = ui.add(
                             egui::DragValue::new(&mut style.width)
                                 .range(0.0..=400.0)
                                 .speed(0.5)
                                 .max_decimals(1)
                                 .suffix(" px"),
                         );
+                        if super::random::random_menu(&width) {
+                            super::random::ask(ui.ctx(), super::random::Ask::StrokeWidth);
+                        }
                     });
                 });
             // Dashes.
