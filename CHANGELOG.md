@@ -7,6 +7,7 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 
 ### Modifié
 
+- Sortie avancée (ADR 0069) : barre en trois rangées (écrans en pastilles, réglages de l'écran, simulation), options en pastilles à bascule, icônes sur les découpes.
 - Réglages de la scène (ADR 0068) : formats nommés, proportions affichées et verrouillables, cadence en pastilles, fondu, application du format à toutes les scènes.
 - Menu du haut (ADR 0067) : Édition complète (couper, copier, coller, supprimer, tout sélectionner), nouveaux menus Objet (grouper, verrou, masque, ordre) et Affichage (zoom, mode clair), commandes branchées sur les touches du plan de travail et grisées quand elles ne servent pas ; entrées d'action qui ferment le menu ; nom du projet avec point de modifications et état de la sortie à droite.
 - Plan de travail (ADR 0066) : plus de texte au milieu d'une scène vide, couleurs du thème, ombre sous la planche, barre de zoom en bas à droite (réduire, 100 %, agrandir, ajuster).

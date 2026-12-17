@@ -323,35 +323,39 @@ impl ControlPanel {
     }
 
     fn stage_screens(&mut self, ui: &mut egui::Ui, frame: &StageFrame<'_>) {
+        use crate::scene_settings::{choice, toggle};
+        use crate::vector::icons::{Glyph, icon_button};
+        let palette = theme::palette(ui);
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        // Row 1: the screens, as chips, and the stage file.
         ui.horizontal_wrapped(|ui| {
             let stage = &self.document.composition().stage;
-            ui.label(RichText::new("Écran").semibold());
-            let current = self
-                .stage
-                .screen
-                .and_then(|id| stage.screen(id))
-                .map_or_else(|| "aucun".to_owned(), |screen| screen.name.clone());
             let ids: Vec<(ScreenId, String)> = stage
                 .screens()
                 .iter()
                 .map(|screen| (screen.id(), screen.name.clone()))
                 .collect();
-            egui::ComboBox::from_id_salt("stage screen")
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    for (id, name) in ids {
-                        ui.selectable_value(&mut self.stage.screen, Some(id), name);
-                    }
-                });
+            if ids.is_empty() {
+                ui.label(RichText::new("Aucun écran").color(palette.text_tertiary));
+            }
+            for (id, name) in ids {
+                if choice(ui, &name, self.stage.screen == Some(id)).clicked() {
+                    self.stage.screen = Some(id);
+                    self.stage.slice = None;
+                }
+            }
             let display = frame
                 .displays
                 .iter()
                 .find(|display| !display.primary)
                 .or(frame.displays.first());
-            if ui
-                .button("+ Écran")
-                .on_hover_text("Un écran de la taille d'un écran du système, montrant toute la composition")
-                .clicked()
+            if icon_button(
+                ui,
+                Glyph::Plus,
+                "Ajouter un écran de la taille d'un écran du système, montrant toute la composition",
+                true,
+            )
+            .clicked()
             {
                 let count = self.document.composition().stage.screens().len();
                 let (width, height) = display.map_or((1920, 1080), |display| {
@@ -363,32 +367,42 @@ impl ControlPanel {
                     self.stage.slice = None;
                 }
             }
-            if ui
-                .button("Importer…")
-                .on_hover_text("Remplace les écrans et découpes par ceux d'un fichier de scène (Cmd+Z pour revenir)")
-                .clicked()
-            {
-                self.import_stage();
-            }
-            if ui
-                .add_enabled(
-                    !self.document.composition().stage.is_empty(),
-                    egui::Button::new("Exporter…"),
-                )
-                .on_hover_text("Les écrans et découpes dans un fichier, pour les reprendre dans un autre projet (même salle)")
-                .clicked()
-            {
-                self.export_stage();
-            }
-            let Some(id) = self.stage.screen else {
-                return;
-            };
-            ui.separator();
-            let stage = &mut self.document.composition_mut().stage;
-            let Some(screen) = stage.screen_mut(id) else {
-                return;
-            };
-            ui.add(egui::TextEdit::singleline(&mut screen.name).desired_width(120.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        !self.document.composition().stage.is_empty(),
+                        egui::Button::new("Exporter…"),
+                    )
+                    .on_hover_text("Les écrans et découpes dans un fichier, pour les reprendre dans un autre projet (même salle)")
+                    .clicked()
+                {
+                    self.export_stage();
+                }
+                if ui
+                    .button("Importer…")
+                    .on_hover_text("Remplace les écrans et découpes par ceux d'un fichier de scène (Cmd+Z pour revenir)")
+                    .clicked()
+                {
+                    self.import_stage();
+                }
+            });
+        });
+        let Some(id) = self.stage.screen else {
+            return;
+        };
+        let stage = &mut self.document.composition_mut().stage;
+        let Some(screen) = stage.screen_mut(id) else {
+            return;
+        };
+        ui.add_space(2.0);
+        // Row 2: the selected screen.
+        let mut remove = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut screen.name)
+                    .desired_width(120.0)
+                    .hint_text("Nom"),
+            );
             let (mut width, mut height) = screen.size();
             let mut resized = ui
                 .add(
@@ -408,7 +422,7 @@ impl ControlPanel {
             if resized {
                 let _ = screen.set_size(width, height);
             }
-            ui.label("sur");
+            ui.label(RichText::new("sur").color(palette.text_tertiary));
             let shown = screen
                 .display
                 .clone()
@@ -437,28 +451,38 @@ impl ControlPanel {
                 })
                 .response
                 .on_hover_text("La sortie plein écran ouverte sur cet écran du système montre cet écran de la scène");
-            ui.checkbox(&mut screen.flip.horizontal, "Miroir H")
+            ui.separator();
+            toggle(ui, "Miroir H", &mut screen.flip.horizontal)
                 .on_hover_text("Tout l'écran retourné de gauche à droite : projection par l'arrière");
-            ui.checkbox(&mut screen.flip.vertical, "Miroir V")
+            toggle(ui, "Miroir V", &mut screen.flip.vertical)
                 .on_hover_text("Tout l'écran retourné de haut en bas ; avec « Miroir H » : projecteur accroché à l'envers");
             if cfg!(target_os = "macos") {
-                ui.checkbox(&mut screen.syphon, "Syphon")
+                toggle(ui, "Syphon", &mut screen.syphon)
                     .on_hover_text("L'image de cet écran publiée sur Syphon sous « Prism – » et son nom, pour un autre logiciel du Mac");
             } else if cfg!(target_os = "windows") {
-                ui.checkbox(&mut screen.syphon, "Spout")
+                toggle(ui, "Spout", &mut screen.syphon)
                     .on_hover_text("L'image de cet écran publiée sur Spout sous « Prism – » et son nom, pour un autre logiciel du PC");
             }
-            ui.checkbox(&mut screen.test_pattern, "Mire")
+            toggle(ui, "Mire", &mut screen.test_pattern)
                 .on_hover_text("Les découpes montrent une grille au lieu de la composition, pour aligner les projecteurs");
-            if ui.button("Supprimer l'écran").clicked() {
-                stage.remove_screen(id);
-                self.stage.screen = None;
-            }
-            ui.separator();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icon_button(ui, Glyph::Trash, "Supprimer l'écran", true).clicked() {
+                    remove = true;
+                }
+            });
+        });
+        if remove {
+            stage.remove_screen(id);
+            self.stage.screen = None;
+            return;
+        }
+        ui.add_space(2.0);
+        // Row 3: several screens side by side, as projectors on a wall.
+        ui.horizontal_wrapped(|ui| {
             let simulation = &mut stage.simulation;
-            ui.checkbox(&mut simulation.enabled, "Simulation")
+            toggle(ui, "Simulation", &mut simulation.enabled)
                 .on_hover_text("Les écrans côte à côte, leur lumière additionnée là où ils se recouvrent, comme des projecteurs sur un mur : pour régler le fondu des bords sans projecteur");
-            ui.label("recouvrement")
+            ui.label(RichText::new("recouvrement").color(palette.text_tertiary))
                 .on_hover_text("Largeur commune à deux écrans voisins, pour la simulation et « Répartir »");
             ui.add(
                 egui::DragValue::new(&mut simulation.overlap)
@@ -466,7 +490,7 @@ impl ControlPanel {
                     .suffix(" px"),
             );
             if simulation.enabled {
-                ui.label("gamma");
+                ui.label(RichText::new("gamma").color(palette.text_tertiary));
                 ui.add(egui::DragValue::new(&mut simulation.gamma).range(1.0..=3.0).speed(0.01));
             }
             if stage.screens().len() > 1
@@ -537,7 +561,14 @@ impl ControlPanel {
         let resolution = self.document.composition().resolution();
         ui.horizontal(|ui| {
             ui.label(RichText::new("Découpes").semibold());
-            if ui.button("+ Découpe").clicked() {
+            if crate::vector::icons::icon_button(
+                ui,
+                crate::vector::icons::Glyph::Plus,
+                "Ajouter une découpe",
+                true,
+            )
+            .clicked()
+            {
                 let stage = &mut self.document.composition_mut().stage;
                 let count = stage
                     .screen(screen_id)
@@ -562,21 +593,34 @@ impl ControlPanel {
                     self.stage.slice = Some(slice.id());
                     self.stage.point = None;
                 }
-                if ui
-                    .add_enabled(index + 1 < count, egui::Button::new("⬆").small())
-                    .on_hover_text("Au-dessus")
-                    .clicked()
+                if crate::vector::icons::icon_button(
+                    ui,
+                    crate::vector::icons::Glyph::Up,
+                    "Au-dessus",
+                    index + 1 < count,
+                )
+                .clicked()
                 {
                     swap = Some((index, index + 1));
                 }
-                if ui
-                    .add_enabled(index > 0, egui::Button::new("⬇").small())
-                    .on_hover_text("En dessous")
-                    .clicked()
+                if crate::vector::icons::icon_button(
+                    ui,
+                    crate::vector::icons::Glyph::Down,
+                    "En dessous",
+                    index > 0,
+                )
+                .clicked()
                 {
                     swap = Some((index, index - 1));
                 }
-                if ui.small_button("×").on_hover_text("Supprimer").clicked() {
+                if crate::vector::icons::icon_button(
+                    ui,
+                    crate::vector::icons::Glyph::Trash,
+                    "Supprimer la découpe",
+                    true,
+                )
+                .clicked()
+                {
                     remove = Some(slice.id());
                 }
             });

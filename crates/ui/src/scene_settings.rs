@@ -89,7 +89,7 @@ fn heading(ui: &mut egui::Ui, text: &str) {
 }
 
 /// A choice among several, as a chip: lit when it is the current one.
-fn choice(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
+pub(crate) fn choice(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
     let palette = theme::palette(ui);
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
@@ -124,6 +124,16 @@ fn choice(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
             Stroke::new(1.5, palette.brand_text),
             egui::StrokeKind::Outside,
         );
+    }
+    response
+}
+
+/// A chip that switches `value`, lit while it is on.
+pub(crate) fn toggle(ui: &mut egui::Ui, label: &str, value: &mut bool) -> egui::Response {
+    let mut response = choice(ui, label, *value);
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
     }
     response
 }
