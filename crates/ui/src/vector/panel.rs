@@ -5,7 +5,7 @@ use prism_core::vector::Scene;
 use prism_engine::Command;
 
 use crate::panel::{Action, ControlPanel, FrameInfo};
-use crate::theme;
+use crate::theme::{self, Emphasis};
 
 use super::editor::Mods;
 
@@ -62,7 +62,7 @@ impl ControlPanel {
                             }
                             ui.add_space(8.0);
                             ui.separator();
-                            ui.label(egui::RichText::new("Effets de la scène").strong());
+                            ui.label(egui::RichText::new("Effets de la scène").semibold());
                             super::effects::effects_panel(
                                 ui,
                                 "scene-effects",
