@@ -19,7 +19,7 @@ Une seule scène s'affichait à la fois, avec un fondu quand on en rappelait une
 - L'image du programme prend la taille du canevas : le rectangle qui englobe les scènes affichées. Deux scènes à des places différentes sont côte à côte ; à la même place, l'une sur l'autre.
 - Écrêtage : une scène écrêtée n'est visible que là où la première scène non écrêtée sous elle a du dessin (son alpha, avant son opacité). Écrêtée tout en bas, elle ne l'est pas.
 
-**Interface** : sur chaque pastille de scène, un œil affiche la scène avec la scène éditée (Maj ou Cmd + clic aussi) ; elle est cerclée. Un clic sur une scène de l'ensemble la fait éditer en gardant l'ensemble ; un clic sur une autre scène revient à une scène seule. Ajouter, supprimer, dupliquer ou déplacer une scène vide l'ensemble (les rangs changent). Un bouton réglages, à côté du fondu, ouvre le calque de la scène éditée : opacité, fusion, écrêtage, position, remise à zéro.
+**Interface** : sur chaque pastille de scène, un œil affiche la scène avec la scène éditée (Maj ou Cmd + clic aussi) ; elle est cerclée. Un clic sur une scène de l'ensemble la fait éditer en gardant l'ensemble ; un clic sur une autre scène revient à une scène seule. Ajouter, supprimer, dupliquer ou déplacer une scène vide l'ensemble (les rangs changent). Un bouton réglages, à côté du fondu, ouvre le calque de la scène éditée : opacité, fusion, écrêtage, position, remise à zéro. La liste des modes de fusion, ici comme dans le panneau des calques, applique le mode sous le pointeur sans clic (aperçu) ; quitter la liste sans cliquer remet l'ancien mode. Dans le menu du calque, la liste est un sous-menu : une liste déroulante séparée fermait le menu.
 
 ## Limites
 

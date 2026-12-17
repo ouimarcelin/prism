@@ -320,17 +320,13 @@ fn layer_button(ui: &mut egui::Ui, scene: &mut Scene) -> bool {
             });
             ui.horizontal(|ui| {
                 super::section::property_label(ui, "Fusion");
-                egui::ComboBox::from_id_salt("scene-blend")
-                    .selected_text(crate::labels::blend(layer.blend_mode))
-                    .show_ui(ui, |ui| {
-                        for mode in prism_core::BlendMode::ALL {
-                            ui.selectable_value(
-                                &mut layer.blend_mode,
-                                mode,
-                                crate::labels::blend(mode),
-                            );
-                        }
-                    });
+                super::blend_picker::blend_picker(
+                    ui,
+                    "scene-blend",
+                    &mut layer.blend_mode,
+                    120.0,
+                    true,
+                );
             });
             ui.horizontal(|ui| {
                 super::section::property_label(ui, "Écrêtage");

@@ -4,6 +4,7 @@
 //! without a window; `canvas` turns pointer and keys into those calls.
 
 mod appearance;
+mod blend_picker;
 pub(crate) mod editor;
 mod effects;
 mod generator_picker;

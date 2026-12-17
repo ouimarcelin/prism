@@ -17,7 +17,6 @@ use prism_core::{BlendMode, Unit};
 use super::editor::organize::{Drop, drop_item, solo_visibility};
 use super::icons::{Glyph, draw_glyph, icon_button};
 use super::workspace::Workspace;
-use crate::labels;
 use crate::theme::{self, Palette};
 
 const ROW_HEIGHT: f32 = 28.0;
@@ -271,15 +270,7 @@ fn selection_controls(ui: &mut egui::Ui, workspace: &mut Workspace, scene: &mut 
     let (before_opacity, before_blend) = (opacity, blend);
     ui.add_enabled_ui(enabled, |ui| {
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("layer-blend")
-                .width(104.0)
-                .selected_text(labels::blend(blend))
-                .show_ui(ui, |ui| {
-                    for mode in BlendMode::ALL {
-                        ui.selectable_value(&mut blend, mode, labels::blend(mode));
-                    }
-                })
-                .response
+            super::blend_picker::blend_picker(ui, "layer-blend", &mut blend, 104.0, false)
                 .on_hover_text("Mode de fusion de la sélection");
             ui.spacing_mut().slider_width = (ui.available_width() - 60.0).max(48.0);
             ui.add(

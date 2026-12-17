@@ -395,3 +395,51 @@ fn the_eye_of_a_scene_stacks_it_and_a_click_on_it_swaps_places_in_the_stack() {
         .collect();
     assert_eq!(shown.last(), Some(&Some(1)));
 }
+
+#[test]
+fn the_blend_list_of_a_scene_stays_open_and_applies_the_mode_under_the_pointer() {
+    let status = EngineStatus::default();
+    let mut document = Document::default();
+    document.set_scenes(vec![prism_core::vector::Scene::new("Fond")]);
+    let mut panel = ControlPanel::new(document, Vec::new());
+    let mut themed = false;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1300.0, 900.0))
+        .build_ui(|ui| {
+            if !themed {
+                prism_ui::apply_theme(ui.ctx());
+                themed = true;
+                return;
+            }
+            let frame = FrameInfo {
+                status: &status,
+                preview: None,
+                screens: &[],
+                output_screens: &[],
+                audio: Default::default(),
+                midi: Default::default(),
+            };
+            panel.ui(ui, &frame);
+        });
+    harness.run_steps(3);
+    harness
+        .get_by_label_contains("Réglages du calque de la scène")
+        .click();
+    harness.run_steps(4);
+    harness
+        .get_all_by_label_contains("Normal")
+        .next()
+        .unwrap()
+        .click();
+    harness.run_steps(4);
+    // Pointing at a mode applies it, without a click.
+    harness.get_by_label("Produit").hover();
+    harness.run_steps(4);
+    let open = harness.query_by_label("Écrêtage").is_some();
+    drop(harness);
+    assert!(open, "the menu stays open while the list is shown");
+    assert_eq!(
+        panel.document().scenes()[0].layer.blend_mode,
+        prism_core::BlendMode::Multiply
+    );
+}
