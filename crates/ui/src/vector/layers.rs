@@ -11,7 +11,7 @@ use prism_core::vector::{Item, ItemId, ItemKind, Scene};
 use super::editor::organize::{Drop, drop_item, solo_visibility};
 use super::workspace::Workspace;
 use crate::labels;
-use crate::theme::{self, Emphasis};
+use crate::theme;
 
 const ROW_HEIGHT: f32 = 22.0;
 const INDENT: f32 = 14.0;
@@ -106,8 +106,6 @@ fn chevron(painter: &egui::Painter, rect: Rect, open: bool, color: Color32) {
 
 /// Shows the panel and applies what the user did to `scene`.
 pub(crate) fn layers_panel(ui: &mut egui::Ui, workspace: &mut Workspace, scene: &mut Scene) {
-    ui.label(egui::RichText::new("Calques").semibold());
-    ui.add_space(4.0);
     let palette = theme::palette(ui);
     let text = palette.text;
     let list = rows(scene, &workspace.layers.expanded);

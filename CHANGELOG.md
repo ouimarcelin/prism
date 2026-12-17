@@ -8,6 +8,7 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 ### Modifié
 
 - Refonte graphique (ADR 0062) : outils et boutons de la barre de scènes en icônes vectorielles, contrastes de texte conformes à WCAG AA (testés), potards plus lisibles, message de scène vide, taille et zoom du dessin affichés.
+- Panneau de droite façon Illustrator / Photoshop : sections repliables (Calques, Apparence, États, Effets de la scène) avec en-tête pleine largeur, état ouvert/fermé mémorisé, colonne d'étiquettes alignée, largeur bornée entre 260 et 480 points.
 
 ### Supprimé
 

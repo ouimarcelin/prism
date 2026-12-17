@@ -129,7 +129,7 @@ pub(crate) const SPACE_3: f32 = 16.0;
 
 /// Text sizes, in points.
 const SIZE_SMALL: f32 = 10.0;
-const SIZE_BODY: f32 = 11.0;
+pub(crate) const SIZE_BODY: f32 = 11.0;
 const SIZE_HEADING: f32 = 13.0;
 
 const MEDIUM: &str = "Inter-Medium";

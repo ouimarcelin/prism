@@ -277,9 +277,10 @@ fn clicking_a_row_of_the_layers_panel_selects_the_item() {
     frame(&ctx, &mut panel, vec![press(Key::V, Modifiers::NONE)]);
     // Nothing selected: the click on empty canvas clears the selection.
     click_at(&ctx, &mut panel, 900.0, 700.0);
-    // The panel is on the right; its first row is the front-most item.
+    // The panel is on the right; under the header of its first section, the
+    // first row is the front-most item.
     let mut found = None;
-    for y in (40..160).step_by(4) {
+    for y in (72..160).step_by(4) {
         click_at(&ctx, &mut panel, 1280.0, y as f32);
         frame(&ctx, &mut panel, vec![press(Key::Delete, Modifiers::NONE)]);
         if panel.document().scenes()[0].items().is_empty() {

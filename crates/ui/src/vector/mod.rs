@@ -13,6 +13,7 @@ mod macros;
 mod paint;
 mod panel;
 mod scenes;
+mod section;
 mod states;
 #[cfg(test)]
 mod tests;

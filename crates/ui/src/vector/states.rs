@@ -3,8 +3,6 @@
 
 use prism_core::vector::{Item, ItemId, Scene, State};
 
-use crate::theme::Emphasis;
-
 /// Adds a copy of the showing state at the end, named after its number,
 /// and shows it. Returns its index.
 pub(crate) fn add_state(item: &mut Item) -> usize {
@@ -53,7 +51,6 @@ pub(crate) fn states_strip(ui: &mut egui::Ui, scene: &mut Scene, ids: &[ItemId])
         .map(|s| s.name.clone())
         .collect();
     let active = item.appearance.active();
-    ui.label(egui::RichText::new("États").semibold());
     ui.horizontal_wrapped(|ui| {
         for (index, name) in names.iter().enumerate() {
             let label = format!("{} {}", index + 1, name);

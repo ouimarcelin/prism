@@ -5,7 +5,7 @@ use prism_core::vector::Scene;
 use prism_engine::Command;
 
 use crate::panel::{Action, ControlPanel, FrameInfo};
-use crate::theme::{self, Emphasis};
+use crate::theme;
 
 use super::editor::Mods;
 
@@ -43,26 +43,31 @@ impl ControlPanel {
             .exact_size(48.0)
             .show(ui, |ui| super::workspace::toolbox(ui, &mut self.workspace));
         egui::Panel::right("appearance")
-            .frame(theme::side_frame(&style))
+            .frame(theme::side_frame(&style).inner_margin(egui::Margin::ZERO))
             .default_size(300.0)
+            .size_range(260.0..=480.0)
             .show(ui, |ui| {
-                if let Some(scene) = self.document.scenes_mut().get_mut(index) {
-                    super::layers::layers_panel(ui, &mut self.workspace, scene);
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("appearance-scroll")
-                        .show(ui, |ui| {
+                let Some(scene) = self.document.scenes_mut().get_mut(index) else {
+                    return;
+                };
+                egui::ScrollArea::vertical()
+                    .id_salt("right-panel-scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        super::section::section(ui, "layers", "Calques", true, |ui| {
+                            super::layers::layers_panel(ui, &mut self.workspace, scene);
+                        });
+                        super::section::section(ui, "appearance", "Apparence", true, |ui| {
                             super::workspace::appearance_panel(ui, &mut self.workspace, scene);
-                            let ids: Vec<_> = self.workspace.editor.selection.clone();
-                            if !ids.is_empty() {
-                                ui.add_space(8.0);
+                        });
+                        let ids: Vec<_> = self.workspace.editor.selection.clone();
+                        if !ids.is_empty() {
+                            super::section::section(ui, "states", "États", true, |ui| {
                                 super::states::states_strip(ui, scene, &ids);
-                            }
-                            ui.add_space(8.0);
-                            ui.separator();
-                            ui.label(egui::RichText::new("Effets de la scène").semibold());
+                            });
+                        }
+                        super::section::section(ui, "scene-fx", "Effets de la scène", true, |ui| {
                             super::effects::effects_panel(
                                 ui,
                                 "scene-effects",
@@ -70,7 +75,7 @@ impl ControlPanel {
                                 &mut self.plugins,
                             );
                         });
-                }
+                    });
             });
         let mut recall = None;
         let mut index = index;

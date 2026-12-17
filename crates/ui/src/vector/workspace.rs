@@ -7,7 +7,6 @@ use prism_core::{Resolution, Unit};
 
 use super::editor::{EditKey, Editor, Mods};
 use super::tool::Tool;
-use crate::theme::Emphasis;
 
 const ACCENT: Color32 = Color32::from_rgb(52, 140, 255);
 
@@ -562,8 +561,6 @@ fn paint_bounds(painter: &egui::Painter, origin: Pos2, view: &super::view::View,
 /// The panel of the look: fill, outline and opacity of the selection, or
 /// the colours of the next shapes when nothing is selected.
 pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, scene: &mut Scene) {
-    ui.label(egui::RichText::new("Apparence").semibold());
-    ui.add_space(4.0);
     let editor = &mut workspace.editor;
     let ids: Vec<ItemId> = editor
         .selection
@@ -599,7 +596,7 @@ pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, sce
     super::paint::paint_editor(ui, "fill", "Fond", &mut fill);
     super::paint::paint_editor(ui, "stroke", "Contour", &mut stroke);
     ui.horizontal(|ui| {
-        ui.label("Épaisseur");
+        super::section::property_label(ui, "Épaisseur");
         ui.add(
             egui::DragValue::new(&mut width)
                 .range(0.0..=400.0)
@@ -609,7 +606,7 @@ pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, sce
     let mut opacity = item.opacity.get();
     let before_opacity = opacity;
     ui.horizontal(|ui| {
-        ui.label("Opacité");
+        super::section::property_label(ui, "Opacité");
         ui.add(egui::Slider::new(&mut opacity, 0.0..=1.0));
     });
     for id in ids {

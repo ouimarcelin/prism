@@ -150,7 +150,7 @@ pub(crate) fn paint_editor(
     let mut changed = false;
     let kind = kind_of(paint.as_ref());
     ui.horizontal(|ui| {
-        ui.label(label);
+        super::section::property_label(ui, label);
         egui::ComboBox::from_id_salt((id, "kind"))
             .selected_text(kind.label())
             .show_ui(ui, |ui| {
@@ -177,7 +177,7 @@ pub(crate) fn paint_editor(
     match paint {
         Some(Paint::Gradient(gradient)) => {
             ui.horizontal(|ui| {
-                ui.label("Angle");
+                super::section::property_label(ui, "Angle");
                 changed |= ui
                     .add(
                         egui::DragValue::new(&mut gradient.angle)
