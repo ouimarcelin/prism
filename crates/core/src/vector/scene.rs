@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::item::{Item, ItemId, ItemKind};
 use super::{Anchor, Bounds, Paint, Pos, VectorError, bounds};
-use crate::{DASHBOARD_SIZE, Effect, FrameRate, Resolution, Unit};
+use crate::{BlendMode, DASHBOARD_SIZE, Effect, FrameRate, Resolution, Unit};
 
 /// Where to move an item among its siblings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +20,46 @@ pub enum Placement {
     Forward,
     /// One step towards the back.
     Backward,
+}
+
+/// How a scene sits among the scenes shown together, like a layer: the
+/// scenes are stacked in the order of the scene bar, the first at the back.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LayerSettings {
+    /// How much of the scene shows, from 0 to 1.
+    pub opacity: Unit,
+    /// How the scene mixes with the scenes below it.
+    pub blend_mode: BlendMode,
+    /// Shows the scene only where the scene just below it (the first one
+    /// below that is not clipped itself) has something drawn, like a
+    /// clipping mask.
+    pub clip: bool,
+    /// Where the scene's top left corner sits, in pixels, on the canvas
+    /// the scenes shown together share. Scenes with different places lie
+    /// side by side.
+    pub x: i32,
+    /// See `x`.
+    pub y: i32,
+}
+
+impl Default for LayerSettings {
+    fn default() -> Self {
+        Self {
+            opacity: Unit::ONE,
+            blend_mode: BlendMode::Normal,
+            clip: false,
+            x: 0,
+            y: 0,
+        }
+    }
+}
+
+impl LayerSettings {
+    /// Whether the scene is drawn as it is, with nothing of a layer.
+    pub fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// A vector drawing: items from back to front, and what goes with them.
@@ -38,6 +78,8 @@ pub struct Scene {
     pub effects: Vec<Effect>,
     /// Duration of the fade when this scene is recalled, in milliseconds.
     pub transition_ms: u32,
+    /// How the scene sits among the scenes shown together.
+    pub layer: LayerSettings,
     pub(super) items: Vec<Item>,
     pub(super) next_id: u32,
 }
@@ -54,6 +96,8 @@ struct SceneRepr {
     effects: Vec<Effect>,
     #[serde(default = "default_transition")]
     transition_ms: u32,
+    #[serde(default)]
+    layer: LayerSettings,
     #[serde(default)]
     items: Vec<Item>,
     #[serde(default)]
@@ -103,6 +147,7 @@ impl TryFrom<SceneRepr> for Scene {
             macros: repr.macros,
             effects: repr.effects,
             transition_ms: repr.transition_ms,
+            layer: repr.layer,
             items: repr.items,
             next_id: repr.next_id.max(after_last),
         })
@@ -187,6 +232,7 @@ impl Scene {
             macros: [Unit::ZERO; DASHBOARD_SIZE],
             effects: Vec::new(),
             transition_ms: DEFAULT_TRANSITION_MS,
+            layer: LayerSettings::default(),
             items: Vec::new(),
             next_id: 1,
         }

@@ -94,6 +94,9 @@ pub(crate) struct Picked {
     /// A different scene now sits at the current index: what was selected
     /// belongs to the old one.
     pub(crate) fresh: bool,
+    /// The eye of the scene at this index was clicked: it is shown with the
+    /// scene being edited, or not any more.
+    pub(crate) toggle: Option<usize>,
 }
 
 /// Height of a scene chip, in points.
@@ -102,15 +105,36 @@ const CHIP_HEIGHT: f32 = 28.0;
 /// The scene being renamed: its index and the text so far.
 type Renaming = (usize, String);
 
-/// One scene as a chip: its key, then its name. Returns the response and,
-/// when the name was being edited and the edit ended, the new name.
+/// How a chip stands among the scenes shown together.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// The scene being edited: always shown.
+    Edited,
+    /// Shown with it.
+    Stacked,
+    /// Not shown.
+    Off,
+}
+
+/// What a chip answered.
+struct ChipOutcome {
+    response: egui::Response,
+    /// The new name, when the name was being edited and the edit ended.
+    renamed: Option<String>,
+    /// The eye was clicked.
+    eye: bool,
+}
+
+/// One scene as a chip: its key, its name, and an eye that shows it with
+/// the scene being edited.
 fn chip(
     ui: &mut egui::Ui,
     index: usize,
     name: &str,
-    active: bool,
+    standing: Standing,
     renaming: &mut Option<Renaming>,
-) -> (egui::Response, Option<String>) {
+) -> ChipOutcome {
+    let active = standing == Standing::Edited;
     let palette = theme::palette(ui);
     let key = (index < KEYED).then(|| (index + 1).to_string());
     let text_color = if active { Color32::WHITE } else { palette.text };
@@ -121,7 +145,8 @@ fn chip(
         .layout_no_wrap(name.to_owned(), font.clone(), text_color);
     let badge = if key.is_some() { 22.0 } else { 0.0 };
     let name_width = if editing { 110.0 } else { galley.size().x };
-    let width = 8.0 + badge + name_width + 12.0;
+    let eye_width = if active { 0.0 } else { 20.0 };
+    let width = 8.0 + badge + name_width + 12.0 + eye_width;
     let (rect, response) = ui.allocate_exact_size(vec2(width, CHIP_HEIGHT), Sense::click());
     let fill = if active {
         palette.brand
@@ -131,6 +156,50 @@ fn chip(
         palette.bg_secondary
     };
     ui.painter().rect_filled(rect, theme::RADIUS, fill);
+    if standing == Standing::Stacked {
+        ui.painter().rect_stroke(
+            rect,
+            theme::RADIUS,
+            Stroke::new(1.5, palette.brand_text),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let mut eye = false;
+    if !active {
+        let eye_rect = Rect::from_center_size(
+            pos2(rect.right() - 14.0, rect.center().y),
+            vec2(20.0, CHIP_HEIGHT - 4.0),
+        );
+        let eye_response = ui.interact(
+            eye_rect,
+            ui.make_persistent_id(("scene-eye", index)),
+            Sense::click(),
+        );
+        let on = standing == Standing::Stacked;
+        let tip = if on {
+            "Retirer cette scène de l'affichage"
+        } else {
+            "Afficher cette scène avec la scène modifiée"
+        };
+        eye_response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{tip} : {name}"))
+        });
+        super::icons::draw_glyph(
+            ui.painter(),
+            Rect::from_center_size(eye_rect.center(), vec2(14.0, 14.0)),
+            if on { Glyph::Eye } else { Glyph::EyeOff },
+            if on {
+                palette.brand_text
+            } else if eye_response.hovered() {
+                palette.text
+            } else {
+                palette.text_tertiary
+            },
+            1.0,
+        );
+        eye = eye_response.clicked();
+        eye_response.on_hover_text(tip);
+    }
     let mut renamed = None;
     if let Some(key) = key {
         let badge_rect = Rect::from_center_size(
@@ -203,7 +272,87 @@ fn chip(
             name.to_owned(),
         )
     });
-    (response, renamed)
+    ChipOutcome {
+        response,
+        renamed,
+        eye,
+    }
+}
+
+/// The button of the layer settings of `scene` and its menu: opacity, blend
+/// mode, clipping and place. Returns whether something changed.
+fn layer_button(ui: &mut egui::Ui, scene: &mut Scene) -> bool {
+    let before = scene.layer;
+    let button = icon_button(
+        ui,
+        Glyph::Sliders,
+        "Réglages du calque de la scène : opacité, fusion, écrêtage, position",
+        true,
+    );
+    egui::Popup::menu(&button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(250.0)
+        .show(|ui| {
+            ui.label(egui::RichText::new("Calque de la scène").family(theme::semibold()));
+            ui.label(
+                egui::RichText::new(
+                    "Les scènes affichées ensemble s'empilent dans l'ordre de la barre, la première au fond.",
+                )
+                .color(theme::palette(ui).text_tertiary),
+            );
+            ui.add_space(theme::SPACE_2);
+            let layer = &mut scene.layer;
+            ui.horizontal(|ui| {
+                super::section::property_label(ui, "Opacité");
+                let mut percent = layer.opacity.get() * 100.0;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut percent)
+                            .range(0.0..=100.0)
+                            .speed(0.5)
+                            .max_decimals(0)
+                            .suffix(" %"),
+                    )
+                    .changed()
+                {
+                    layer.opacity = prism_core::Unit::new(percent / 100.0);
+                }
+            });
+            ui.horizontal(|ui| {
+                super::section::property_label(ui, "Fusion");
+                egui::ComboBox::from_id_salt("scene-blend")
+                    .selected_text(crate::labels::blend(layer.blend_mode))
+                    .show_ui(ui, |ui| {
+                        for mode in prism_core::BlendMode::ALL {
+                            ui.selectable_value(
+                                &mut layer.blend_mode,
+                                mode,
+                                crate::labels::blend(mode),
+                            );
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                super::section::property_label(ui, "Écrêtage");
+                crate::scene_settings::toggle(ui, "Sur la scène du dessous", &mut layer.clip)
+                    .on_hover_text(
+                        "La scène ne se montre que là où la scène sous elle a un dessin",
+                    );
+            });
+            ui.horizontal(|ui| {
+                super::section::property_label(ui, "Position");
+                ui.add(egui::DragValue::new(&mut layer.x).speed(1.0).prefix("x "));
+                ui.add(egui::DragValue::new(&mut layer.y).speed(1.0).prefix("y "));
+            })
+            .response
+            .on_hover_text(
+                "Des scènes à des positions différentes se placent côte à côte sur une même image",
+            );
+            if ui.button("Remettre à zéro").clicked() {
+                *layer = prism_core::vector::LayerSettings::default();
+            }
+        });
+    scene.layer != before
 }
 
 /// The bar. `current` is the scene shown; it follows the clicks. The
@@ -214,6 +363,7 @@ pub(crate) fn scenes_bar(
     ui: &mut egui::Ui,
     scenes: &mut Vec<Scene>,
     current: &mut usize,
+    stacked: &[usize],
 ) -> Picked {
     let mut picked = Picked::default();
     let rename_id = ui.make_persistent_id("scene-rename");
@@ -271,6 +421,10 @@ pub(crate) fn scenes_bar(
         ui.add_space(theme::SPACE_2);
         if let Some(scene) = scenes.get_mut(*current) {
             ui.spacing_mut().item_spacing.x = theme::SPACE_1;
+            if layer_button(ui, scene) {
+                picked.edited = true;
+            }
+            ui.add_space(theme::SPACE_1);
             ui.add(
                 egui::DragValue::new(&mut scene.transition_ms)
                     .range(0..=10_000)
@@ -289,11 +443,24 @@ pub(crate) fn scenes_bar(
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         for (index, name) in names.iter().enumerate() {
-                            let (response, new_name) =
-                                chip(ui, index, name, index == *current, &mut renaming);
+                            let standing = if index == *current {
+                                Standing::Edited
+                            } else if stacked.contains(&index) {
+                                Standing::Stacked
+                            } else {
+                                Standing::Off
+                            };
+                            let ChipOutcome {
+                                response,
+                                renamed: new_name,
+                                eye,
+                            } = chip(ui, index, name, standing, &mut renaming);
+                            if eye {
+                                picked.toggle = Some(index);
+                            }
                             let response = response.on_hover_text(match index < KEYED {
                                 true => format!(
-                                    "Rappeler la scène (touche {}) · double-clic : renommer",
+                                    "Rappeler la scène (touche {}) · Maj + clic : l'afficher avec la scène modifiée · double-clic : renommer",
                                     index + 1
                                 ),
                                 false => "Rappeler la scène · double-clic : renommer".to_owned(),
@@ -303,7 +470,13 @@ pub(crate) fn scenes_bar(
                                 renaming = Some((index, name.clone()));
                                 picked.recall = Some(index);
                             } else if response.clicked() {
-                                picked.recall = Some(index);
+                                // Shift or Command: shown with the scene
+                                // being edited, like the eye.
+                                if ui.input(|i| i.modifiers.shift || i.modifiers.command) {
+                                    picked.toggle = Some(index);
+                                } else {
+                                    picked.recall = Some(index);
+                                }
                             }
                             if let Some(new_name) = new_name {
                                 renamed = Some((index, new_name));

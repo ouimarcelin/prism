@@ -28,6 +28,18 @@ impl ControlPanel {
             self.actions
                 .push(Action::Engine(Command::ShowScene(wanted)));
         }
+        let mut also: Vec<usize> = self
+            .also_on
+            .iter()
+            .copied()
+            .filter(|&i| i != self.scene_index && i < self.document.scenes().len())
+            .collect();
+        also.sort_unstable();
+        also.dedup();
+        if self.also_asked.as_ref() != Some(&also) {
+            self.also_asked = Some(also.clone());
+            self.actions.push(Action::Engine(Command::ShowAlso(also)));
+        }
     }
 
     /// Draws the vector editor in the space left by the bars.
@@ -104,7 +116,22 @@ impl ControlPanel {
             .frame(theme::bar_frame(&style))
             .exact_size(44.0)
             .show(ui, |ui| {
-                let picked = super::scenes::scenes_bar(ui, self.document.scenes_mut(), &mut index);
+                let picked = super::scenes::scenes_bar(
+                    ui,
+                    self.document.scenes_mut(),
+                    &mut index,
+                    &self.also_on,
+                );
+                if let Some(at) = picked.toggle
+                    && at != index
+                {
+                    // Shown with the scene being edited, or not any more.
+                    if self.also_on.contains(&at) {
+                        self.also_on.retain(|&i| i != at);
+                    } else {
+                        self.also_on.push(at);
+                    }
+                }
                 recall = picked.recall;
                 scenes_edited = picked.edited;
                 fresh = picked.fresh;
@@ -131,12 +158,15 @@ impl ControlPanel {
             recall = key.or(recall);
         }
         if scenes_edited && recall.is_none() {
-            // A scene moved in the list: the one shown goes with it.
+            // A scene moved in the list: the one shown goes with it, and
+            // the places of the others changed.
             self.scene_index = index;
+            self.also_on.clear();
         }
         if let Some(at) = recall {
             if fresh {
                 self.scene_index = usize::MAX;
+                self.also_on.clear();
             }
             self.recall_scene(at);
             index = self.scene_index;
@@ -181,6 +211,14 @@ impl ControlPanel {
         let last = self.document.scenes().len().saturating_sub(1);
         let index = index.min(last);
         if index != self.scene_index {
+            // A scene of the stack becomes the one edited, the stack stays;
+            // any other scene shown alone dissolves it.
+            if self.also_on.contains(&index) {
+                self.also_on.retain(|&i| i != index);
+                self.also_on.push(self.scene_index);
+            } else {
+                self.also_on.clear();
+            }
             self.scene_index = index;
             self.workspace.editor.selection.clear();
             self.workspace.editor.anchors.clear();

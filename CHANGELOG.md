@@ -28,6 +28,7 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 
 ### Ajouté
 
+- Les scènes se comportent comme des calques : affichées ensemble côte à côte ou empilées, avec opacité, fusion et écrêtage (ADR 0076).
 - Plusieurs fonds et plusieurs tracés par élément, ordonnés et repliables comme des calques (ADR 0075). Les anciens projets se lisent toujours.
 - Choix d'un générateur dans une grille d'images de tous les générateurs, avec recherche ; la carte sous le pointeur s'anime (ADR 0075).
 - Bascule vers le mode vectoriel (ADR 0060) : « Scène > Réglages… », import de médias en formes remplies, `prism a.mov b.mov` crée une scène par fichier, repères du timecode sur des scènes, touches 1–9 pour rappeler les scènes.

@@ -15,8 +15,9 @@ use prism_fx::{EffectChain, EffectRenderer, FrameTime};
 
 use crate::fills::SceneFills;
 use prism_render::{
-    FrameUploader, Gpu, SceneLayer, ScreenTarget, SimulatedScreen, SimulationRenderer,
-    StageRenderer, StateFade, VectorRenderer, WORKING_FORMAT, solid_color_texture, wgpu,
+    ClipRenderer, Compositor, FrameUploader, Gpu, LayerInput, LayerTarget, SceneLayer,
+    ScreenTarget, SimulatedScreen, SimulationRenderer, StageRenderer, StateFade, VectorRenderer,
+    WORKING_FORMAT, solid_color_texture, wgpu,
 };
 
 use crate::lighting::LightingOutput;
@@ -72,6 +73,11 @@ pub enum Command {
     /// Shows the scene at this index, or an empty image for `None`. An
     /// index past the last scene counts as `None`.
     ShowScene(Option<usize>),
+    /// Shows these scenes too, with the one of [`Command::ShowScene`]: the
+    /// scenes shown together are stacked in the order of the project, the
+    /// first at the back, each as its layer settings say. Indices past the
+    /// last scene are ignored.
+    ShowAlso(Vec<usize>),
     /// Presents the program to `output` after every frame, from now on.
     AddOutput {
         /// Identifier chosen by the caller, to remove the output later.
@@ -105,6 +111,7 @@ impl std::fmt::Debug for Command {
             Self::SetComposition(_) => f.write_str("SetComposition"),
             Self::SetScenes(scenes) => write!(f, "SetScenes({})", scenes.len()),
             Self::ShowScene(index) => write!(f, "ShowScene({index:?})"),
+            Self::ShowAlso(indices) => write!(f, "ShowAlso({indices:?})"),
             Self::AddOutput { id, .. } => write!(f, "AddOutput({id})"),
             Self::RemoveOutput { id } => write!(f, "RemoveOutput({id})"),
             Self::Tap { bpm, .. } => write!(f, "Tap({bpm} BPM)"),
@@ -241,6 +248,13 @@ pub struct EngineState {
     /// Scene drawn in place of the composition: the wanted one when it
     /// exists.
     shown: Option<usize>,
+    /// Scenes shown with the one in place, stacked with it.
+    also: Vec<usize>,
+    /// Images of the scenes drawn one by one, while several are shown or
+    /// one is placed as a layer.
+    stack: StackImages,
+    compositor: Option<Compositor>,
+    clip: Option<ClipRenderer>,
     vector: VectorRenderer,
     /// Animated sources the scene on show paints with.
     fills: SceneFills,
@@ -297,6 +311,10 @@ impl EngineState {
             scenes: Vec::new(),
             wanted: None,
             shown: None,
+            also: Vec::new(),
+            stack: StackImages::default(),
+            compositor: None,
+            clip: None,
             vector: VectorRenderer::new(&gpu_for_vector),
             fills: SceneFills::default(),
             fades: Vec::new(),
@@ -406,7 +424,9 @@ impl EngineState {
             self.leaving = match (self.shown.and_then(|i| self.scenes.get(i)), next) {
                 (Some(old), Some(new))
                     if self.scenes[new].transition_ms > 0
-                        && old.resolution == self.scenes[new].resolution =>
+                        && old.resolution == self.scenes[new].resolution
+                        && old.layer.is_plain()
+                        && self.scenes[new].layer.is_plain() =>
                 {
                     Some(Leaving {
                         scene: old.clone(),
@@ -426,13 +446,42 @@ impl EngineState {
         self.shown
     }
 
-    /// Size of the program image: the scene's when one is shown, else the
-    /// composition's.
-    fn follow_resolution(&mut self) {
-        let resolution = self
+    /// Shows `indices` too, stacked with the scene shown.
+    pub fn show_also(&mut self, indices: Vec<usize>) {
+        self.also = indices;
+        self.follow_resolution();
+    }
+
+    /// The scenes drawn, from the back to the front: the one shown and
+    /// those shown with it, once each, in the order of the project.
+    pub fn shown_scenes(&self) -> Vec<usize> {
+        let mut all: Vec<usize> = self
             .shown
-            .and_then(|index| self.scenes.get(index))
-            .map_or_else(|| self.composition.resolution(), |scene| scene.resolution);
+            .into_iter()
+            .chain(self.also.iter().copied())
+            .filter(|&i| i < self.scenes.len())
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// Whether the scenes shown are drawn one by one and composited: more
+    /// than one, or one with the settings of a layer.
+    fn is_stacked(&self, shown: &[usize]) -> bool {
+        shown.len() > 1
+            || shown
+                .first()
+                .is_some_and(|&i| !self.scenes[i].layer.is_plain())
+    }
+
+    /// Size of the program image: the scenes' when some are shown, else the
+    /// composition's. Scenes shown together share a canvas: the image holds
+    /// all their places.
+    fn follow_resolution(&mut self) {
+        let shown = self.shown_scenes();
+        let resolution = canvas(&self.scenes, &shown)
+            .map_or_else(|| self.composition.resolution(), |(_, size)| size);
         if resolution != self.program.resolution() {
             self.program = Arc::new(ProgramOutput::new(&self.gpu.device, resolution));
         }
@@ -459,6 +508,7 @@ impl EngineState {
             Command::SetComposition(composition) => self.set_composition(*composition),
             Command::SetScenes(scenes) => self.set_scenes(scenes),
             Command::ShowScene(index) => self.show_scene(index),
+            Command::ShowAlso(indices) => self.show_also(indices),
             Command::AddOutput { id, output } => {
                 self.outputs.retain(|(existing, _)| *existing != id);
                 self.outputs.push((id, output));
@@ -495,8 +545,13 @@ impl EngineState {
             })
         });
         // The sources of the vector scene on show play at its size.
-        match self.shown.and_then(|index| self.scenes.get(index)) {
-            Some(scene) => {
+        let active = self.shown_scenes();
+        let stacked = self.is_stacked(&active);
+        if stacked {
+            self.leaving = None;
+        }
+        match active.is_empty() {
+            false => {
                 let launched = (
                     self.beat,
                     now.saturating_duration_since(self.started).as_secs_f64(),
@@ -504,8 +559,16 @@ impl EngineState {
                 if self.leaving.as_ref().is_some_and(|l| l.progress() >= 1.0) {
                     self.leaving = None;
                 }
+                // Every scene shown plays its sources, each once.
+                let mut sources = Vec::new();
+                for &index in &active {
+                    for source in self.scenes[index].sources() {
+                        if !sources.contains(&source) {
+                            sources.push(source);
+                        }
+                    }
+                }
                 // The scene being left keeps playing until it is gone.
-                let mut sources = scene.sources();
                 if let Some(leaving) = &self.leaving {
                     for source in leaving.scene.sources() {
                         if !sources.contains(&source) {
@@ -516,7 +579,7 @@ impl EngineState {
                 self.fills.sync(&sources, launched);
                 self.fills.advance(elapsed, tick, &mut self.random);
             }
-            None => self.fills.clear(),
+            true => self.fills.clear(),
         }
         let played = Instant::now();
 
@@ -549,7 +612,9 @@ impl EngineState {
         {
             let size = self.program.resolution();
             let mut time = time;
-            if let Some(scene) = self.shown.and_then(|index| self.scenes.get(index)) {
+            // The settings that follow the macros read those of the scene
+            // in front.
+            if let Some(scene) = active.last().and_then(|&index| self.scenes.get(index)) {
                 time.dashboard = scene.macros.map(Unit::get);
             }
             self.fills.draw(
@@ -561,87 +626,91 @@ impl EngineState {
                 (size.width, size.height),
             );
         }
-        // With effects on the composition, the layers are mixed into an
-        // image of their own first.
-        let shown = self.shown.and_then(|index| self.scenes.get(index));
-        let composition_effects: Vec<&Effect> = match shown {
-            Some(scene) => scene.effects.iter().collect(),
-            None => self.composition.effects.iter().collect(),
-        };
-        let resolution = self.program.resolution();
-        let mix = prism_fx::is_active(&composition_effects).then(|| {
-            self.mix
-                .take()
-                .filter(|(size, _)| *size == resolution)
-                .unwrap_or_else(|| (resolution, mix_texture(&gpu.device, resolution)))
-        });
         let uploaded = Instant::now();
-
-        // The scene on show, or an empty image.
-        let destination = mix.as_ref().map_or(&self.program.view, |(_, view)| view);
-        let mut layers = Vec::with_capacity(2);
-        let mut fades: Vec<StateFade> = Vec::new();
-        if let Some(scene) = shown {
-            fades = self
-                .fades
-                .iter()
-                .filter(|fade| Some(fade.scene) == self.shown)
-                .map(|fade| StateFade {
-                    item: fade.item,
-                    from: fade.from,
-                    progress: if scene.transition_ms == 0 {
-                        1.0
-                    } else {
-                        fade.started.elapsed().as_secs_f32() * 1000.0 / scene.transition_ms as f32
-                    },
-                })
-                .collect();
-        }
-        if let Some(scene) = shown {
-            let mut opacity = 1.0;
-            if let Some(leaving) = &self.leaving {
-                layers.push(SceneLayer {
-                    scene: &leaving.scene,
-                    fades: &[],
-                    opacity: 1.0,
-                });
-                opacity = leaving.progress();
-            }
-            layers.push(SceneLayer {
-                scene,
-                fades: &fades,
-                opacity,
+        if stacked {
+            self.draw_stack(&gpu, &mut encoder, time, &active);
+        } else {
+            // With effects on the composition, the layers are mixed into an
+            // image of their own first.
+            let shown = self.shown.and_then(|index| self.scenes.get(index));
+            let composition_effects: Vec<&Effect> = match shown {
+                Some(scene) => scene.effects.iter().collect(),
+                None => self.composition.effects.iter().collect(),
+            };
+            let resolution = self.program.resolution();
+            let mix = prism_fx::is_active(&composition_effects).then(|| {
+                self.mix
+                    .take()
+                    .filter(|(size, _)| *size == resolution)
+                    .unwrap_or_else(|| (resolution, mix_texture(&gpu.device, resolution)))
             });
-        }
-        self.vector.encode_layers(
-            &gpu.device,
-            &gpu.queue,
-            &mut encoder,
-            &layers,
-            &self.fills.images(),
-            destination,
-            resolution,
-        );
-        drop(layers);
-        if let Some((_, view)) = &mix {
-            // The effects of a scene follow its macros.
-            let mut time = time;
+            // The scene on show, or an empty image.
+            let destination = mix.as_ref().map_or(&self.program.view, |(_, view)| view);
+            let mut layers = Vec::with_capacity(2);
+            let mut fades: Vec<StateFade> = Vec::new();
             if let Some(scene) = shown {
-                time.dashboard = scene.macros.map(Unit::get);
+                fades = self
+                    .fades
+                    .iter()
+                    .filter(|fade| Some(fade.scene) == self.shown)
+                    .map(|fade| StateFade {
+                        item: fade.item,
+                        from: fade.from,
+                        progress: if scene.transition_ms == 0 {
+                            1.0
+                        } else {
+                            fade.started.elapsed().as_secs_f32() * 1000.0
+                                / scene.transition_ms as f32
+                        },
+                    })
+                    .collect();
             }
-            self.composition_effects.apply_into(
-                &self.fx,
+            if let Some(scene) = shown {
+                let mut opacity = 1.0;
+                if let Some(leaving) = &self.leaving {
+                    layers.push(SceneLayer {
+                        scene: &leaving.scene,
+                        fades: &[],
+                        opacity: 1.0,
+                    });
+                    opacity = leaving.progress();
+                }
+                layers.push(SceneLayer {
+                    scene,
+                    fades: &fades,
+                    opacity,
+                });
+            }
+            self.vector.encode_layers(
                 &gpu.device,
                 &gpu.queue,
                 &mut encoder,
-                &composition_effects,
-                view,
-                (resolution.width, resolution.height),
-                time,
-                &self.program.view,
+                &layers,
+                &self.fills.images(),
+                destination,
+                resolution,
             );
+            drop(layers);
+            if let Some((_, view)) = &mix {
+                // The effects of a scene follow its macros.
+                let mut time = time;
+                if let Some(scene) = shown {
+                    time.dashboard = scene.macros.map(Unit::get);
+                }
+                self.composition_effects.apply_into(
+                    &self.fx,
+                    &gpu.device,
+                    &gpu.queue,
+                    &mut encoder,
+                    &composition_effects,
+                    view,
+                    (resolution.width, resolution.height),
+                    time,
+                    &self.program.view,
+                );
+            }
+            self.mix = mix;
         }
-        self.mix = mix;
         self.draw_screens(&gpu, &mut encoder);
         self.lighting.sample(
             &gpu,
@@ -672,6 +741,174 @@ impl EngineState {
 }
 
 impl EngineState {
+    /// Records the drawing of the scenes `active`, back to front, as layers:
+    /// each is drawn into an image of its own, at its place on the canvas,
+    /// given its effects and clipped to the scene below if it says so, then
+    /// the images are composited into the program with their opacity and
+    /// blend mode.
+    fn draw_stack(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        time: FrameTime,
+        active: &[usize],
+    ) {
+        let resolution = self.program.resolution();
+        let Some(((left, top), _)) = canvas(&self.scenes, active) else {
+            return;
+        };
+        let size = (resolution.width, resolution.height);
+        self.stack.prepare(&gpu.device, resolution, active.len());
+
+        // Each scene into its own image.
+        let fades: Vec<Vec<StateFade>> = active
+            .iter()
+            .map(|&index| {
+                let scene = &self.scenes[index];
+                self.fades
+                    .iter()
+                    .filter(|fade| fade.scene == index)
+                    .map(|fade| StateFade {
+                        item: fade.item,
+                        from: fade.from,
+                        progress: if scene.transition_ms == 0 {
+                            1.0
+                        } else {
+                            fade.started.elapsed().as_secs_f32() * 1000.0
+                                / scene.transition_ms as f32
+                        },
+                    })
+                    .collect()
+            })
+            .collect();
+        let layer_sets: Vec<[SceneLayer<'_>; 1]> = active
+            .iter()
+            .zip(&fades)
+            .map(|(&index, fades)| {
+                [SceneLayer {
+                    scene: &self.scenes[index],
+                    fades,
+                    opacity: 1.0,
+                }]
+            })
+            .collect();
+        let targets: Vec<LayerTarget<'_>> = layer_sets
+            .iter()
+            .zip(active)
+            .zip(&self.stack.slots)
+            .map(|((layers, &index), slot)| {
+                let layer = &self.scenes[index].layer;
+                LayerTarget {
+                    layers,
+                    shift: [(layer.x - left) as f32, (layer.y - top) as f32],
+                    view: &slot.drawn,
+                }
+            })
+            .collect();
+        self.vector.encode_targets(
+            &gpu.device,
+            &gpu.queue,
+            encoder,
+            &targets,
+            &self.fills.images(),
+            resolution,
+        );
+        drop(targets);
+        drop(layer_sets);
+
+        // The effects of each scene, on its own image, and the images the
+        // clipping will need.
+        let mut has_effects = Vec::with_capacity(active.len());
+        for (slot, &index) in self.stack.slots.iter_mut().zip(active) {
+            let scene = &self.scenes[index];
+            let effects: Vec<&Effect> = scene.effects.iter().collect();
+            let any = prism_fx::is_active(&effects);
+            has_effects.push(any);
+            if any {
+                let StackSlot {
+                    drawn,
+                    with_effects,
+                    chain,
+                    ..
+                } = slot;
+                let target =
+                    with_effects.get_or_insert_with(|| mix_texture(&gpu.device, resolution));
+                // The effects of a scene follow its macros.
+                let mut time = time;
+                time.dashboard = scene.macros.map(Unit::get);
+                chain.apply_into(
+                    &self.fx,
+                    &gpu.device,
+                    &gpu.queue,
+                    encoder,
+                    &effects,
+                    drawn,
+                    size,
+                    time,
+                    target,
+                );
+            }
+            if scene.layer.clip {
+                slot.clipped
+                    .get_or_insert_with(|| mix_texture(&gpu.device, resolution));
+            }
+        }
+        let after_effects = |k: usize| -> &wgpu::TextureView {
+            let slot = &self.stack.slots[k];
+            match (&slot.with_effects, has_effects[k]) {
+                (Some(view), true) => view,
+                _ => &slot.drawn,
+            }
+        };
+
+        // Clipping: a scene shows only where the scene below it, the first
+        // one that is not clipped itself, has something drawn.
+        let clip = &*self
+            .clip
+            .get_or_insert_with(|| ClipRenderer::new(&gpu.device));
+        let mut base: Option<usize> = None;
+        let mut finals: Vec<&wgpu::TextureView> = Vec::with_capacity(active.len());
+        for (k, &index) in active.iter().enumerate() {
+            let layer = &self.scenes[index].layer;
+            match (layer.clip, base, &self.stack.slots[k].clipped) {
+                (true, Some(below), Some(target)) => {
+                    clip.encode(
+                        &gpu.device,
+                        encoder,
+                        after_effects(k),
+                        finals[below],
+                        target,
+                    );
+                    finals.push(target);
+                }
+                _ => {
+                    finals.push(after_effects(k));
+                    base = Some(k);
+                }
+            }
+        }
+
+        let inputs: Vec<LayerInput<'_>> = active
+            .iter()
+            .zip(&finals)
+            .map(|(&index, view)| {
+                let layer = &self.scenes[index].layer;
+                LayerInput::new(view, layer.opacity.get(), layer.blend_mode)
+            })
+            .collect();
+        let compositor = self
+            .compositor
+            .get_or_insert_with(|| Compositor::new(&gpu.device, resolution).over_transparent());
+        compositor.resize(resolution);
+        compositor.encode(
+            &gpu.device,
+            &gpu.queue,
+            encoder,
+            &inputs,
+            &self.program.view,
+        );
+    }
+
     /// Records the drawing of the screens of the stage from the program,
     /// after creating, resizing or dropping their images to match it.
     fn draw_screens(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
@@ -803,6 +1040,65 @@ fn mix_texture(device: &wgpu::Device, resolution: Resolution) -> wgpu::TextureVi
             view_formats: &[],
         })
         .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// Where the scenes `shown` lie on their shared canvas: the top left corner
+/// of the whole and its size in pixels. `None` when there are none.
+fn canvas(scenes: &[Scene], shown: &[usize]) -> Option<((i32, i32), Resolution)> {
+    let mut rects = shown.iter().filter_map(|&i| scenes.get(i)).map(|scene| {
+        let (x, y) = (i64::from(scene.layer.x), i64::from(scene.layer.y));
+        (
+            x,
+            y,
+            x + i64::from(scene.resolution.width),
+            y + i64::from(scene.resolution.height),
+        )
+    });
+    let first = rects.next()?;
+    let (left, top, right, bottom) = rects.fold(first, |a, b| {
+        (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
+    });
+    let size = Resolution {
+        width: u32::try_from((right - left).clamp(1, 16_384)).unwrap_or(1),
+        height: u32::try_from((bottom - top).clamp(1, 16_384)).unwrap_or(1),
+    };
+    Some(((left as i32, top as i32), size))
+}
+
+/// The images of the scenes drawn one by one, per scene shown.
+#[derive(Default)]
+struct StackImages {
+    resolution: Option<Resolution>,
+    slots: Vec<StackSlot>,
+}
+
+/// The images of one scene shown among others.
+struct StackSlot {
+    /// The scene as drawn.
+    drawn: wgpu::TextureView,
+    /// After the effects of the scene, made when it has some.
+    with_effects: Option<wgpu::TextureView>,
+    /// After clipping, made when the scene is clipped.
+    clipped: Option<wgpu::TextureView>,
+    chain: EffectChain,
+}
+
+impl StackImages {
+    /// Makes sure there are `count` slots of `resolution`.
+    fn prepare(&mut self, device: &wgpu::Device, resolution: Resolution, count: usize) {
+        if self.resolution != Some(resolution) {
+            self.slots.clear();
+            self.resolution = Some(resolution);
+        }
+        while self.slots.len() < count {
+            self.slots.push(StackSlot {
+                drawn: mix_texture(device, resolution),
+                with_effects: None,
+                clipped: None,
+                chain: EffectChain::default(),
+            });
+        }
+    }
 }
 
 impl EngineState {
@@ -974,6 +1270,12 @@ impl Engine {
     /// again for `None`.
     pub fn show_scene(&self, index: Option<usize>) {
         self.send(Command::ShowScene(index));
+    }
+
+    /// Shows these scenes too, stacked with the one shown, see
+    /// [`Command::ShowAlso`].
+    pub fn show_also(&self, indices: Vec<usize>) {
+        self.send(Command::ShowAlso(indices));
     }
 
     /// State after the last frame.

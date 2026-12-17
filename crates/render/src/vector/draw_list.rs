@@ -65,6 +65,15 @@ impl Draw {
         self.sources.extend(other.sources);
     }
 
+    /// Moves every triangle by `(dx, dy)` scene pixels. Where an animated
+    /// paint is read does not move: it follows the corners' own `uv`.
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        for vertex in &mut self.vertices {
+            vertex.position[0] += dx;
+            vertex.position[1] += dy;
+        }
+    }
+
     /// Multiplies the opacity of every triangle by `opacity` (colours are
     /// premultiplied).
     pub fn fade(&mut self, opacity: f32) {

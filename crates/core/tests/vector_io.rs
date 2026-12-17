@@ -177,3 +177,25 @@ fn a_state_written_with_one_fill_and_stroke_reads_as_stacks_and_stacks_round_tri
     assert_eq!(back.active_state().fills.len(), 2);
     assert_eq!(back.active_state().strokes.len(), 2);
 }
+
+#[test]
+fn the_layer_settings_of_a_scene_round_trip_and_old_files_have_a_plain_layer() {
+    use prism_core::BlendMode;
+    use prism_core::vector::LayerSettings;
+    let mut scene = Scene::new("calque");
+    assert!(scene.layer.is_plain());
+    scene.layer = LayerSettings {
+        opacity: Unit::new(0.4),
+        blend_mode: BlendMode::Multiply,
+        clip: true,
+        x: 1920,
+        y: -10,
+    };
+    let text = serde_json::to_string(&scene).unwrap();
+    let back: Scene = serde_json::from_str(&text).unwrap();
+    assert_eq!(back.layer, scene.layer);
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    value.as_object_mut().unwrap().remove("layer");
+    let old: Scene = serde_json::from_value(value).unwrap();
+    assert!(old.layer.is_plain());
+}

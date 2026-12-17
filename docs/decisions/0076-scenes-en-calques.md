@@ -1,0 +1,29 @@
+# 0076 – Les scènes comme des calques
+
+- Date : 2026-12-17
+- Statut : Acceptée
+
+## Contexte
+
+Une seule scène s'affichait à la fois, avec un fondu quand on en rappelait une autre. Il faut pouvoir en afficher plusieurs : côte à côte, ou les unes sur les autres, avec transparence, fusion et écrêtage.
+
+## Décision
+
+**Modèle** (`prism-core`) : `Scene.layer: LayerSettings` — `opacity`, `blend_mode` (les dix modes des calques de clips), `clip` et une place `x`, `y` en pixels sur un canevas commun. Les anciens projets lisent des réglages neutres (`#[serde(default)]`).
+
+**Qui est affiché** (état vivant, non enregistré) : la scène éditée, plus un ensemble de scènes « avec elle » (`Command::ShowAlso`). Les scènes affichées s'empilent dans l'ordre de la barre, la première au fond.
+
+**Moteur** (`prism-engine`)
+- Une seule scène aux réglages neutres suit l'ancien chemin, avec son fondu de rappel : rien ne change pour elle.
+- Sinon, chaque scène est dessinée dans une image à elle (`VectorRenderer::encode_targets`, une seule écriture des triangles pour toutes), décalée à sa place sur le canevas ; ses effets de scène s'appliquent à cette image ; l'écrêtage la multiplie par l'alpha de la scène du dessous (`ClipRenderer`) ; le `Compositor` des calques mélange le tout avec opacité et mode de fusion, sur fond transparent.
+- L'image du programme prend la taille du canevas : le rectangle qui englobe les scènes affichées. Deux scènes à des places différentes sont côte à côte ; à la même place, l'une sur l'autre.
+- Écrêtage : une scène écrêtée n'est visible que là où la première scène non écrêtée sous elle a du dessin (son alpha, avant son opacité). Écrêtée tout en bas, elle ne l'est pas.
+
+**Interface** : sur chaque pastille de scène, un œil affiche la scène avec la scène éditée (Maj ou Cmd + clic aussi) ; elle est cerclée. Un clic sur une scène de l'ensemble la fait éditer en gardant l'ensemble ; un clic sur une autre scène revient à une scène seule. Ajouter, supprimer, dupliquer ou déplacer une scène vide l'ensemble (les rangs changent). Un bouton réglages, à côté du fondu, ouvre le calque de la scène éditée : opacité, fusion, écrêtage, position, remise à zéro.
+
+## Limites
+
+- Les réglages qui suivent les macros (générateurs des fonds) lisent celles de la scène la plus en avant.
+- Le fondu de rappel n'a pas lieu quand plusieurs scènes sont affichées ou qu'une scène a des réglages de calque : c'est une coupe.
+- L'éditeur ne montre que la scène éditée sur le plan de travail ; l'empilement se voit dans la sortie.
+- L'ensemble affiché n'est pas enregistré avec le projet.

@@ -178,6 +178,10 @@ pub struct ControlPanel {
     pub(crate) menu_keys: Vec<(Key, Modifiers)>,
     /// What the engine was last asked to show.
     pub(crate) shown_asked: Option<Option<usize>>,
+    /// Scenes shown with the one being edited, stacked with it.
+    pub(crate) also_on: Vec<usize>,
+    /// The scenes the engine was last asked to show with it.
+    pub(crate) also_asked: Option<Vec<usize>>,
     /// Starts of the MIDI clock already seen.
     clock_starts: u64,
     /// Timecode received at the last look, in seconds, while it runs.
@@ -209,6 +213,8 @@ impl ControlPanel {
             scene_index: 0,
             menu_keys: Vec::new(),
             shown_asked: Some(None),
+            also_on: Vec::new(),
+            also_asked: None,
             clock_starts: 0,
             timecode_seconds: None,
             timecode_seen: None,

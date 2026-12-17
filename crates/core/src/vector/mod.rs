@@ -17,7 +17,7 @@ pub use edit::{
 };
 pub use geometry::{Anchor, Bounds, Pos, bounds, segments};
 pub use item::{Item, ItemId, ItemKind};
-pub use scene::{Placement, Scene};
+pub use scene::{LayerSettings, Placement, Scene};
 
 /// What can go wrong when building or loading a vector scene.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]

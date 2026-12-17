@@ -35,6 +35,19 @@ pub struct SceneLayer<'a> {
     pub opacity: f32,
 }
 
+/// One image of [`VectorRenderer::encode_targets`]: the scenes drawn into it
+/// and where.
+#[derive(Clone, Copy)]
+pub struct LayerTarget<'a> {
+    /// Scenes drawn one over the other, the first at the back.
+    pub layers: &'a [SceneLayer<'a>],
+    /// How far the drawing moves, in scene pixels, so that scenes of one
+    /// canvas land at their place in the image.
+    pub shift: [f32; 2],
+    /// The image: [`WORKING_FORMAT`], usable as a render attachment.
+    pub view: &'a wgpu::TextureView,
+}
+
 /// Draws vector scenes into [`WORKING_FORMAT`] images.
 pub struct VectorRenderer {
     pipeline: wgpu::RenderPipeline,
@@ -299,11 +312,41 @@ impl VectorRenderer {
         target: &wgpu::TextureView,
         resolution: Resolution,
     ) {
+        let one = LayerTarget {
+            layers,
+            shift: [0.0, 0.0],
+            view: target,
+        };
+        self.encode_targets(device, queue, encoder, &[one], images, resolution);
+    }
+
+    /// Draws several images in one go: each of `targets` gets its own
+    /// `layers`, drawn into its `view` (all of `resolution`, cleared to
+    /// transparent first), shifted by its `shift`. The triangles of all of
+    /// them are written once, when the encoder is submitted: call it at most
+    /// once per submission.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_targets(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        targets: &[LayerTarget<'_>],
+        images: &[(MediaSource, &wgpu::TextureView)],
+        resolution: Resolution,
+    ) {
         let mut draw = super::draw_list::Draw::default();
-        for layer in layers {
-            let mut part = draw_list_fading(layer.scene, &mut self.cache, layer.fades);
-            part.fade(layer.opacity.clamp(0.0, 1.0));
-            draw.append(part);
+        // The batches of each target, in the one list.
+        let mut ranges: Vec<std::ops::Range<usize>> = Vec::with_capacity(targets.len());
+        for target in targets {
+            let start = draw.batches.len();
+            for layer in target.layers {
+                let mut part = draw_list_fading(layer.scene, &mut self.cache, layer.fades);
+                part.fade(layer.opacity.clamp(0.0, 1.0));
+                part.translate(target.shift[0], target.shift[1]);
+                draw.append(part);
+            }
+            ranges.push(start..draw.batches.len());
         }
         let size = [resolution.width as f32, resolution.height as f32, 0.0, 0.0];
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&size));
@@ -353,50 +396,52 @@ impl VectorRenderer {
                 resolution,
             });
         }
-        let (view, resolve, store) = match (&self.multisampled, self.samples > 1) {
-            (Some(m), true) => (&m.view, Some(target), wgpu::StoreOp::Discard),
-            _ => (target, None, wgpu::StoreOp::Store),
-        };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("vector"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: resolve,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        if let (true, Some(vertices), Some(indices)) =
-            (has_triangles, &self.vertices, &self.indices)
-        {
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_vertex_buffer(0, vertices.buffer.slice(..));
-            pass.set_index_buffer(indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
-            for batch in &draw.batches {
-                let view = match batch.source {
-                    None => Some(&self.white),
-                    Some(index) => draw
-                        .sources
-                        .get(index)
-                        .and_then(|source| images.iter().find(|(s, _)| s == source))
-                        .map(|(_, view)| *view),
-                };
-                // A source with no image yet shows nothing.
-                let Some(view) = view else { continue };
-                pass.set_bind_group(
-                    1,
-                    &image_groups(&self.image_layout, &self.sampler, device, view),
-                    &[],
-                );
-                pass.draw_indexed(batch.indices.clone(), 0, 0..1);
+        for (target, range) in targets.iter().zip(ranges) {
+            let (view, resolve, store) = match (&self.multisampled, self.samples > 1) {
+                (Some(m), true) => (&m.view, Some(target.view), wgpu::StoreOp::Discard),
+                _ => (target.view, None, wgpu::StoreOp::Store),
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("vector"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: resolve,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let (true, Some(vertices), Some(indices)) =
+                (has_triangles, &self.vertices, &self.indices)
+            {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_vertex_buffer(0, vertices.buffer.slice(..));
+                pass.set_index_buffer(indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
+                for batch in &draw.batches[range] {
+                    let view = match batch.source {
+                        None => Some(&self.white),
+                        Some(index) => draw
+                            .sources
+                            .get(index)
+                            .and_then(|source| images.iter().find(|(s, _)| s == source))
+                            .map(|(_, view)| *view),
+                    };
+                    // A source with no image yet shows nothing.
+                    let Some(view) = view else { continue };
+                    pass.set_bind_group(
+                        1,
+                        &image_groups(&self.image_layout, &self.sampler, device, view),
+                        &[],
+                    );
+                    pass.draw_indexed(batch.indices.clone(), 0, 0..1);
+                }
             }
         }
     }
