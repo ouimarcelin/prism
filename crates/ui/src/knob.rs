@@ -41,6 +41,7 @@ pub(crate) fn drag_value(start: f32, dy: f32, fine: bool) -> f32 {
 pub(crate) struct Knob<'a> {
     value: &'a mut f32,
     label: String,
+    used: bool,
 }
 
 impl<'a> Knob<'a> {
@@ -48,7 +49,14 @@ impl<'a> Knob<'a> {
         Self {
             value,
             label: String::new(),
+            used: false,
         }
+    }
+
+    /// Marks the knob as driving something: a dot at the top of the dial.
+    pub(crate) fn used(mut self, used: bool) -> Self {
+        self.used = used;
+        self
     }
 
     /// The text under the dial.
@@ -98,11 +106,11 @@ impl Widget for Knob<'_> {
             response.mark_changed();
         }
         let value = *self.value;
-        let label = self.label;
+        let label = self.label.clone();
         response
             .widget_info(|| WidgetInfo::slider(ui.is_enabled(), f64::from(value), label.clone()));
         if ui.is_rect_visible(rect) {
-            paint(ui, &response, rect, value, &label);
+            paint(ui, &response, rect, value, &label, self.used);
         }
         response
     }
@@ -120,7 +128,7 @@ fn arc(center: Pos2, radius: f32, from: f32, to: f32) -> Vec<Pos2> {
         .collect()
 }
 
-fn paint(ui: &Ui, response: &Response, rect: egui::Rect, value: f32, label: &str) {
+fn paint(ui: &Ui, response: &Response, rect: egui::Rect, value: f32, label: &str, used: bool) {
     let palette = theme::palette(ui);
     let painter = ui.painter();
     let center = pos2(rect.center().x, rect.top() + DIAL / 2.0);
@@ -156,6 +164,13 @@ fn paint(ui: &Ui, response: &Response, rect: egui::Rect, value: f32, label: &str
             },
         ),
     );
+    if used {
+        painter.circle_filled(
+            center + vec2(DIAL / 2.0 - 2.0, -DIAL / 2.0 + 4.0),
+            3.0,
+            palette.brand_text,
+        );
+    }
     if response.has_focus() {
         painter.circle_stroke(center, DIAL / 2.0, Stroke::new(1.5, palette.brand_text));
     }

@@ -102,7 +102,7 @@ impl ControlPanel {
         let mut fresh = false;
         egui::Panel::bottom("scene-bar")
             .frame(theme::bar_frame(&style))
-            .exact_size(36.0)
+            .exact_size(44.0)
             .show(ui, |ui| {
                 let picked = super::scenes::scenes_bar(ui, self.document.scenes_mut(), &mut index);
                 recall = picked.recall;

@@ -974,22 +974,16 @@ impl ControlPanel {
         }
     }
 
+    /// One row: tempo, tap, resync, the beat and the sound at the left,
+    /// the health of the engine at the right.
     fn transport(&mut self, ui: &mut egui::Ui, status: &EngineStatus, audio: &AudioStatus) {
-        ui.add_space(4.0);
         ui.horizontal(|ui| {
             self.tempo(ui, status);
             self.audio_meter(ui, audio);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                engine_health(ui, status);
+            });
         });
-        // On its own line, so the controls above never push it out.
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(status_line(status))
-                    .small()
-                    .color(ui.visuals().weak_text_color()),
-            )
-            .on_hover_text(STATUS_HELP);
-        });
-        ui.add_space(2.0);
     }
 
     // File operations.
@@ -1173,6 +1167,51 @@ fn status_line(status: &EngineStatus) -> String {
     )
 }
 
+/// What the engine reports, short: the rate and the time of a frame, then
+/// one entry for each kind of problem that happened since the start.
+fn health(status: &EngineStatus) -> (String, Vec<String>) {
+    fn count(n: u64, one: &str, many: &str) -> Option<String> {
+        match n {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            n => Some(format!("{n} {many}")),
+        }
+    }
+    let main = format!("{:.0} i/s · {:.1} ms", status.fps, status.frame_time_ms);
+    let problems = [
+        count(status.hitches, "saccade", "saccades"),
+        count(status.gpu_skips, "image sautée", "images sautées"),
+        count(status.late_frames, "image en retard", "images en retard"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (main, problems)
+}
+
+/// The health of the engine, right-aligned: quiet while all is well, the
+/// problems in red once there are some. The tooltip explains them.
+fn engine_health(ui: &mut egui::Ui, status: &EngineStatus) {
+    let palette = theme::palette(ui);
+    let (main, problems) = health(status);
+    let help = format!("{}\n\n{STATUS_HELP}", status_line(status));
+    // Right to left: the last entry first.
+    for problem in problems.iter().rev() {
+        ui.label(
+            egui::RichText::new(problem)
+                .small()
+                .color(palette.danger_text),
+        )
+        .on_hover_text(&help);
+    }
+    ui.label(
+        egui::RichText::new(main)
+            .small()
+            .color(palette.text_secondary),
+    )
+    .on_hover_text(&help);
+}
+
 /// Addresses of this computer on the local network, to point a tablet at.
 fn local_addresses() -> String {
     // The address used to reach outside, without sending anything.
@@ -1345,6 +1384,26 @@ mod tests {
             actions.as_slice(),
             [Action::Engine(Command::Tap { .. })]
         ));
+    }
+
+    #[test]
+    fn health_stays_quiet_until_something_goes_wrong() {
+        let calm = EngineStatus {
+            fps: 60.0,
+            frame_time_ms: 3.46,
+            ..EngineStatus::default()
+        };
+        assert_eq!(health(&calm), ("60 i/s · 3.5 ms".to_owned(), Vec::new()));
+        let rough = EngineStatus {
+            hitches: 1,
+            gpu_skips: 2,
+            late_frames: 0,
+            ..calm
+        };
+        assert_eq!(
+            health(&rough).1,
+            ["1 saccade".to_owned(), "2 images sautées".to_owned()]
+        );
     }
 
     #[test]

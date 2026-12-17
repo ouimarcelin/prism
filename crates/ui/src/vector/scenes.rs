@@ -1,10 +1,13 @@
 //! The scene bar: the drawings of the project, one button each. Recalling
 //! one shows it (the engine fades it in over the one before) and edits it.
 
-use egui::Key;
+use egui::{
+    Align, Align2, Color32, FontFamily, FontId, Key, Layout, Rect, Sense, Stroke, pos2, vec2,
+};
 use prism_core::vector::Scene;
 
-use crate::theme::Emphasis;
+use super::icons::{Glyph, icon_button};
+use crate::theme;
 
 /// Most scenes a key can recall.
 const KEYED: usize = 9;
@@ -93,43 +96,139 @@ pub(crate) struct Picked {
     pub(crate) fresh: bool,
 }
 
-/// The bar. `current` is the scene shown; it follows the clicks.
+/// Height of a scene chip, in points.
+const CHIP_HEIGHT: f32 = 28.0;
+
+/// The scene being renamed: its index and the text so far.
+type Renaming = (usize, String);
+
+/// One scene as a chip: its key, then its name. Returns the response and,
+/// when the name was being edited and the edit ended, the new name.
+fn chip(
+    ui: &mut egui::Ui,
+    index: usize,
+    name: &str,
+    active: bool,
+    renaming: &mut Option<Renaming>,
+) -> (egui::Response, Option<String>) {
+    let palette = theme::palette(ui);
+    let key = (index < KEYED).then(|| (index + 1).to_string());
+    let text_color = if active { Color32::WHITE } else { palette.text };
+    let font = FontId::new(theme::SIZE_BODY + 1.0, FontFamily::Proportional);
+    let editing = renaming.as_ref().is_some_and(|(at, _)| *at == index);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(name.to_owned(), font.clone(), text_color);
+    let badge = if key.is_some() { 22.0 } else { 0.0 };
+    let name_width = if editing { 110.0 } else { galley.size().x };
+    let width = 8.0 + badge + name_width + 12.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, CHIP_HEIGHT), Sense::click());
+    let fill = if active {
+        palette.brand
+    } else if response.hovered() {
+        palette.bg_tertiary
+    } else {
+        palette.bg_secondary
+    };
+    ui.painter().rect_filled(rect, theme::RADIUS, fill);
+    let mut renamed = None;
+    if let Some(key) = key {
+        let badge_rect = Rect::from_center_size(
+            pos2(rect.left() + 8.0 + 8.0, rect.center().y),
+            vec2(16.0, 16.0),
+        );
+        ui.painter().rect_filled(
+            badge_rect,
+            3.0,
+            if active {
+                Color32::from_white_alpha(46)
+            } else {
+                palette.bg_strong
+            },
+        );
+        ui.painter().text(
+            badge_rect.center(),
+            Align2::CENTER_CENTER,
+            key,
+            FontId::new(theme::SIZE_BODY - 1.0, FontFamily::Proportional),
+            if active {
+                Color32::WHITE
+            } else {
+                palette.text_secondary
+            },
+        );
+    }
+    let name_left = rect.left() + 8.0 + badge;
+    if editing {
+        if let Some((_, text)) = renaming.as_mut() {
+            let edit = ui.put(
+                Rect::from_min_size(
+                    pos2(name_left - 4.0, rect.top() + 2.0),
+                    vec2(name_width + 8.0, CHIP_HEIGHT - 4.0),
+                ),
+                egui::TextEdit::singleline(text),
+            );
+            edit.request_focus();
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if enter || escape || edit.lost_focus() {
+                let done = renaming.take();
+                if let (Some((_, text)), false) = (done, escape)
+                    && !text.trim().is_empty()
+                {
+                    renamed = Some(text);
+                }
+            }
+        }
+    } else {
+        ui.painter().galley(
+            pos2(name_left, rect.center().y - galley.size().y / 2.0),
+            galley,
+            text_color,
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            theme::RADIUS,
+            Stroke::new(1.5, palette.brand_text),
+            egui::StrokeKind::Outside,
+        );
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            true,
+            active,
+            name.to_owned(),
+        )
+    });
+    (response, renamed)
+}
+
+/// The bar. `current` is the scene shown; it follows the clicks. The
+/// scenes are chips with their key; a double click renames one. At the
+/// right: the fade of the scene shown, its place in the list, and the
+/// actions on it.
 pub(crate) fn scenes_bar(
     ui: &mut egui::Ui,
     scenes: &mut Vec<Scene>,
     current: &mut usize,
 ) -> Picked {
     let mut picked = Picked::default();
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Scènes").semibold());
-        ui.add_space(8.0);
-        egui::ScrollArea::horizontal()
-            .id_salt("scenes-scroll")
-            .max_width((ui.available_width() - 330.0).max(120.0))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (index, scene) in scenes.iter().enumerate() {
-                        let key = if index < KEYED {
-                            format!("{} ", index + 1)
-                        } else {
-                            String::new()
-                        };
-                        let response = ui
-                            .selectable_label(index == *current, format!("{key}{}", scene.name))
-                            .on_hover_text("Rappeler la scène");
-                        picked.buttons.push((index, response.rect));
-                        if response.clicked() {
-                            picked.recall = Some(index);
-                        }
-                    }
-                });
-            });
-        ui.separator();
-        use super::icons::{Glyph, icon_button};
-        if icon_button(ui, Glyph::Plus, "Nouvelle scène", true).clicked() {
-            *current = add_scene(scenes, *current);
+    let rename_id = ui.make_persistent_id("scene-rename");
+    let mut renaming: Option<Renaming> = ui.data_mut(|d| d.get_temp(rename_id));
+    let names: Vec<String> = scenes.iter().map(|s| s.name.clone()).collect();
+    let mut renamed: Option<(usize, String)> = None;
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        // The right side first: what is left is for the chips.
+        ui.spacing_mut().item_spacing.x = 2.0;
+        if icon_button(ui, Glyph::Minus, "Supprimer la scène", scenes.len() > 1).clicked()
+            && let Some(at) = delete_scene(scenes, *current)
+        {
+            *current = at;
             picked.edited = true;
-            picked.recall = Some(*current);
+            picked.recall = Some(at);
             picked.fresh = true;
         }
         if icon_button(ui, Glyph::Duplicate, "Dupliquer la scène", true).clicked()
@@ -140,13 +239,23 @@ pub(crate) fn scenes_bar(
             picked.recall = Some(at);
             picked.fresh = true;
         }
-        if icon_button(ui, Glyph::Minus, "Supprimer la scène", scenes.len() > 1).clicked()
-            && let Some(at) = delete_scene(scenes, *current)
-        {
-            *current = at;
+        if icon_button(ui, Glyph::Plus, "Nouvelle scène", true).clicked() {
+            *current = add_scene(scenes, *current);
             picked.edited = true;
-            picked.recall = Some(at);
+            picked.recall = Some(*current);
             picked.fresh = true;
+        }
+        ui.add_space(theme::SPACE_2);
+        if icon_button(
+            ui,
+            Glyph::Right,
+            "Reculer la scène dans la liste",
+            *current + 1 < scenes.len(),
+        )
+        .clicked()
+        {
+            *current = move_scene(scenes, *current, *current + 1);
+            picked.edited = true;
         }
         if icon_button(
             ui,
@@ -159,22 +268,9 @@ pub(crate) fn scenes_bar(
             *current = move_scene(scenes, *current, *current - 1);
             picked.edited = true;
         }
-        if icon_button(
-            ui,
-            Glyph::Right,
-            "Reculer la scène dans la liste",
-            *current + 1 < scenes.len(),
-        )
-        .clicked()
-        {
-            *current = move_scene(scenes, *current, *current + 1);
-            picked.edited = true;
-        }
+        ui.add_space(theme::SPACE_2);
         if let Some(scene) = scenes.get_mut(*current) {
-            ui.separator();
-            let before = scene.name.clone();
-            ui.add(egui::TextEdit::singleline(&mut scene.name).desired_width(110.0));
-            ui.label("Fondu");
+            ui.spacing_mut().item_spacing.x = theme::SPACE_1;
             ui.add(
                 egui::DragValue::new(&mut scene.transition_ms)
                     .range(0..=10_000)
@@ -182,8 +278,57 @@ pub(crate) fn scenes_bar(
                     .speed(10),
             )
             .on_hover_text("Durée du fondu quand on rappelle cette scène");
-            picked.edited |= scene.name != before;
+            ui.label(egui::RichText::new("Fondu").color(theme::palette(ui).text_secondary));
         }
+        ui.separator();
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = theme::SPACE_1;
+            egui::ScrollArea::horizontal()
+                .id_salt("scenes-scroll")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (index, name) in names.iter().enumerate() {
+                            let (response, new_name) =
+                                chip(ui, index, name, index == *current, &mut renaming);
+                            let response = response.on_hover_text(match index < KEYED {
+                                true => format!(
+                                    "Rappeler la scène (touche {}) · double-clic : renommer",
+                                    index + 1
+                                ),
+                                false => "Rappeler la scène · double-clic : renommer".to_owned(),
+                            });
+                            picked.buttons.push((index, response.rect));
+                            if response.double_clicked() {
+                                renaming = Some((index, name.clone()));
+                                picked.recall = Some(index);
+                            } else if response.clicked() {
+                                picked.recall = Some(index);
+                            }
+                            if let Some(new_name) = new_name {
+                                renamed = Some((index, new_name));
+                            }
+                        }
+                    });
+                });
+        });
+    });
+    if let Some((index, name)) = renamed
+        && let Some(scene) = scenes.get_mut(index)
+        && scene.name != name
+    {
+        scene.name = name;
+        picked.edited = true;
+    }
+    ui.data_mut(|d| {
+        match renaming {
+            Some(state) => {
+                d.insert_temp(rename_id, state);
+            }
+            None => {
+                d.remove_temp::<Renaming>(rename_id);
+            }
+        };
     });
     picked
 }
