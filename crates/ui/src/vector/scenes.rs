@@ -87,7 +87,7 @@ pub(crate) fn scene_of_key(key: Key, count: usize) -> Option<usize> {
 pub(crate) struct Picked {
     /// The scene at this index was clicked.
     pub(crate) recall: Option<usize>,
-    /// The scenes changed.
+    /// Scenes were added, removed or moved: the places of the others changed.
     pub(crate) edited: bool,
     /// Where each scene button was drawn, for the learn mode.
     pub(crate) buttons: Vec<(usize, egui::Rect)>,
@@ -417,9 +417,8 @@ pub(crate) fn scenes_bar(
         ui.add_space(theme::SPACE_2);
         if let Some(scene) = scenes.get_mut(*current) {
             ui.spacing_mut().item_spacing.x = theme::SPACE_1;
-            if layer_button(ui, scene) {
-                picked.edited = true;
-            }
+            // Not an `edited` change: it moves no scene, the stack stays.
+            layer_button(ui, scene);
             ui.add_space(theme::SPACE_1);
             ui.add(
                 egui::DragValue::new(&mut scene.transition_ms)
@@ -487,7 +486,6 @@ pub(crate) fn scenes_bar(
         && scene.name != name
     {
         scene.name = name;
-        picked.edited = true;
     }
     ui.data_mut(|d| {
         match renaming {

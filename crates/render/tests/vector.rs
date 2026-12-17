@@ -419,3 +419,59 @@ fn two_layers_blend_the_front_scene_over_the_back_one_by_its_opacity() {
     );
     assert!(close(pixel(&image, 50, 32), RED));
 }
+
+#[test]
+fn a_blended_shape_mixes_with_what_is_below_and_shows_as_it_is_over_nothing() {
+    use prism_core::BlendMode;
+    let Some(gpu) = gpu() else { return };
+    let below = [0.2, 0.4, 0.6];
+    let top = [0.1, 0.3, 0.4];
+    let channels = |f: fn(f32, f32) -> f32| {
+        [
+            f(below[0], top[0]),
+            f(below[1], top[1]),
+            f(below[2], top[2]),
+        ]
+    };
+    let cases: [(BlendMode, [f32; 3]); 7] = [
+        (BlendMode::Add, channels(|b, s| b + s)),
+        (BlendMode::Multiply, channels(|b, s| b * s)),
+        (BlendMode::Screen, channels(|b, s| b + s - b * s)),
+        (BlendMode::Lighten, channels(f32::max)),
+        (BlendMode::Darken, channels(f32::min)),
+        (BlendMode::Subtract, channels(|b, s| (b - s).max(0.0))),
+        (BlendMode::Exclusion, channels(|b, s| b + s - 2.0 * b * s)),
+    ];
+    let mut renderer = VectorRenderer::new(&gpu);
+    for (mode, expected) in cases {
+        let mut scene = Scene::new("s");
+        add(
+            &mut scene,
+            square(0.0, 0.0, 30.0, 30.0),
+            solid([below[0], below[1], below[2], 1.0]),
+            None,
+        );
+        let id = add(
+            &mut scene,
+            square(20.0, 0.0, 50.0, 30.0),
+            solid([top[0], top[1], top[2], 1.0]),
+            None,
+        );
+        scene.find_mut(id).unwrap().blend_mode = mode;
+        let image = draw(&gpu, &mut renderer, &scene, SIZE);
+        let over = pixel(&image, 25, 10);
+        assert!(
+            close(over, [expected[0], expected[1], expected[2], 1.0]),
+            "{mode:?} over the shape: {over:?}, expected {expected:?}"
+        );
+        let alone = pixel(&image, 40, 10);
+        assert!(
+            close(alone, [top[0], top[1], top[2], 1.0]),
+            "{mode:?} over nothing shows as it is: {alone:?}"
+        );
+        assert!(close(
+            pixel(&image, 10, 10),
+            [below[0], below[1], below[2], 1.0]
+        ));
+    }
+}

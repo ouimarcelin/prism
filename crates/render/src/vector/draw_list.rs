@@ -6,8 +6,8 @@ use std::hash::{Hash, Hasher};
 
 use std::ops::Range;
 
-use prism_core::MediaSource;
 use prism_core::vector::{Gradient, Item, ItemId, ItemKind, Paint, Scene, Stack, StrokeStyle};
+use prism_core::{BlendMode, MediaSource};
 
 use super::tessellate::{Mesh, fill_mesh, stroke_mesh};
 
@@ -30,6 +30,8 @@ pub struct Batch {
     /// The animated source whose image colours the triangles, as an
     /// index into [`Draw::sources`]; `None` for plain colours.
     pub source: Option<usize>,
+    /// How they combine with what is already drawn.
+    pub blend: BlendMode,
     /// Which of [`Draw::indices`] they use.
     pub indices: Range<u32>,
 }
@@ -60,6 +62,7 @@ impl Draw {
         self.batches
             .extend(other.batches.into_iter().map(|b| Batch {
                 source: b.source.map(|s| s + first_source),
+                blend: b.blend,
                 indices: b.indices.start + at..b.indices.end + at,
             }));
         self.sources.extend(other.sources);
@@ -223,6 +226,7 @@ fn push(
     mesh: &Mesh,
     paint: &Colouring<'_>,
     opacity: f32,
+    blend: BlendMode,
     transform: &Affine,
     area: ([f32; 2], [f32; 2]),
 ) {
@@ -281,10 +285,17 @@ fn push(
         Colouring::Image(index) => Some(*index),
         _ => None,
     };
+    // Triangles that blend are drawn in several passes, so each shape is its
+    // own batch: what is drawn after it sees it whole.
     match out.batches.last_mut() {
-        Some(last) if last.source == source => last.indices.end = end,
+        Some(last)
+            if last.source == source && last.blend == blend && blend == BlendMode::Normal =>
+        {
+            last.indices.end = end;
+        }
         _ => out.batches.push(Batch {
             source,
+            blend,
             indices: first_index..end,
         }),
     }
@@ -316,11 +327,13 @@ struct Walk<'a> {
     fades: &'a [StateFade],
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
     ctx: &Walk<'_>,
     items: &[Item],
     parent: &Affine,
     opacity: f32,
+    blend: BlendMode,
     inherited: Option<&Inherited>,
     cache: &mut MeshCache,
     out: &mut Draw,
@@ -329,6 +342,12 @@ fn walk(
         if !item.visible {
             continue;
         }
+        // A group's mode is the one of its members, unless they have their own.
+        let blend = if item.blend_mode == BlendMode::Normal {
+            blend
+        } else {
+            item.blend_mode
+        };
         let transform = compose(parent, &item.transform);
         let opacity = opacity * item.opacity.get();
         if opacity <= 0.0 {
@@ -381,7 +400,9 @@ fn walk(
                                 .unwrap_or_default(),
                         });
                     let passed = own.as_ref().or(inherited);
-                    walk(ctx, children, &transform, opacity, passed, cache, out);
+                    walk(
+                        ctx, children, &transform, opacity, blend, passed, cache, out,
+                    );
                 }
                 ItemKind::Shape { anchors, closed } => {
                     let own_area = prism_core::vector::bounds(anchors, *closed)
@@ -406,11 +427,11 @@ fn walk(
                         };
                     for paint in fills {
                         let paint = colouring(paint, &mut out.sources);
-                        push(out, fill, &paint, opacity, &transform, fill_area);
+                        push(out, fill, &paint, opacity, blend, &transform, fill_area);
                     }
                     for paint in strokes {
                         let paint = colouring(paint, &mut out.sources);
-                        push(out, stroke, &paint, opacity, &transform, stroke_area);
+                        push(out, stroke, &paint, opacity, blend, &transform, stroke_area);
                     }
                 }
             }
@@ -428,7 +449,16 @@ pub fn draw_list(scene: &Scene, cache: &mut MeshCache) -> Draw {
 pub fn draw_list_fading(scene: &Scene, cache: &mut MeshCache, fades: &[StateFade]) -> Draw {
     let mut out = Draw::default();
     let ctx = Walk { scene, fades };
-    walk(&ctx, scene.items(), &IDENTITY, 1.0, None, cache, &mut out);
+    walk(
+        &ctx,
+        scene.items(),
+        &IDENTITY,
+        1.0,
+        BlendMode::Normal,
+        None,
+        cache,
+        &mut out,
+    );
     out
 }
 

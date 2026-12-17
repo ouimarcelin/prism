@@ -160,3 +160,26 @@ fn indices_past_the_last_scene_are_ignored_and_a_scene_counts_once() {
     );
     assert_eq!(state.shown_scenes(), vec![0, 1]);
 }
+
+#[test]
+fn changing_the_blend_mode_between_frames_keeps_the_scene_below_visible() {
+    let Some(gpu) = gpu() else { return };
+    let mut state = state(Arc::clone(&gpu));
+    let below = scene(RED, 0.0, 32.0);
+    let mut above = scene(GREEN, 32.0, 64.0);
+    state.set_scenes(vec![below, above.clone()]);
+    state.show_scene(Some(1));
+    state.show_also(vec![0]);
+    for mode in BlendMode::ALL {
+        above.layer.blend_mode = mode;
+        let below = scene(RED, 0.0, 32.0);
+        state.set_scenes(vec![below, above.clone()]);
+        state.show_scene(Some(1));
+        state.show_also(vec![0]);
+        state.tick(Instant::now());
+        let got = pixel_at(&gpu, &state, 16, 16);
+        assert!(near(got, RED), "{mode:?}: the red below stays: {got:?}");
+        let got = pixel_at(&gpu, &state, 48, 16);
+        assert!(near(got, GREEN), "{mode:?}: the green above shows: {got:?}");
+    }
+}

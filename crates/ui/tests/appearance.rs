@@ -446,3 +446,66 @@ fn the_blend_list_of_a_scene_stays_open_and_applies_the_mode_under_the_pointer()
         prism_core::BlendMode::Multiply
     );
 }
+
+#[test]
+fn changing_the_layer_settings_of_a_scene_keeps_the_scenes_stacked_with_it() {
+    use prism_engine::Command;
+    use prism_ui::Action;
+    let status = EngineStatus::default();
+    let mut document = Document::default();
+    document.set_scenes(vec![
+        prism_core::vector::Scene::new("Un"),
+        prism_core::vector::Scene::new("Deux"),
+    ]);
+    let mut panel = ControlPanel::new(document, Vec::new());
+    let mut themed = false;
+    let mut actions: Vec<Action> = Vec::new();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1300.0, 900.0))
+        .build_ui(|ui| {
+            if !themed {
+                prism_ui::apply_theme(ui.ctx());
+                themed = true;
+                return;
+            }
+            let frame = FrameInfo {
+                status: &status,
+                preview: None,
+                screens: &[],
+                output_screens: &[],
+                audio: Default::default(),
+                midi: Default::default(),
+            };
+            actions.extend(panel.ui(ui, &frame));
+        });
+    harness.run_steps(3);
+    harness
+        .get_by_label("Afficher cette scène avec la scène modifiée : Deux")
+        .click();
+    harness.run_steps(3);
+    harness
+        .get_by_label_contains("Réglages du calque de la scène")
+        .click();
+    harness.run_steps(4);
+    harness
+        .get_all_by_label_contains("Normal")
+        .next()
+        .unwrap()
+        .click();
+    harness.run_steps(4);
+    harness.get_by_label("Produit").click();
+    harness.run_steps(4);
+    drop(harness);
+    let also: Vec<Vec<usize>> = actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Engine(Command::ShowAlso(indices)) => Some(indices.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(also.last(), Some(&vec![1]), "the stack stays: {also:?}");
+    assert_eq!(
+        panel.document().scenes()[0].layer.blend_mode,
+        prism_core::BlendMode::Multiply
+    );
+}

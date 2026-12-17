@@ -3,7 +3,7 @@
 use std::num::NonZeroU64;
 
 use prism_core::vector::Scene;
-use prism_core::{MediaSource, Resolution};
+use prism_core::{BlendMode, MediaSource, Resolution};
 
 use super::draw_list::{MeshCache, StateFade, Vertex, draw_list_fading};
 use crate::gpu::{Gpu, WORKING_FORMAT};
@@ -48,9 +48,88 @@ pub struct LayerTarget<'a> {
     pub view: &'a wgpu::TextureView,
 }
 
+/// One draw of a blend mode: how colour and alpha combine with the target,
+/// and which channels it writes.
+struct Pass {
+    color: wgpu::BlendComponent,
+    alpha: wgpu::BlendComponent,
+    mask: wgpu::ColorWrites,
+}
+
+const fn component(
+    src: wgpu::BlendFactor,
+    dst: wgpu::BlendFactor,
+    operation: wgpu::BlendOperation,
+) -> wgpu::BlendComponent {
+    wgpu::BlendComponent {
+        src_factor: src,
+        dst_factor: dst,
+        operation,
+    }
+}
+
+/// The passes that draw premultiplied triangles in `mode`.
+///
+/// Colours are mixed as `(1 - sa) * dst + (1 - da) * src + sa * da * B`, the
+/// formula of the layer compositor. Where what is below is opaque the modes
+/// are exact, and where it is empty the triangles show as they are. Fixed
+/// function blending cannot do `Difference` and `Overlay`: they take the
+/// nearest mode that it can, `Exclusion` and `Multiply`.
+fn passes(mode: BlendMode) -> Vec<Pass> {
+    use wgpu::BlendFactor as F;
+    use wgpu::BlendOperation as Op;
+    use wgpu::ColorWrites as W;
+    // Alpha always unions: `sa + da * (1 - sa)`.
+    let union = component(F::One, F::OneMinusSrcAlpha, Op::Add);
+    let one = |color| {
+        vec![Pass {
+            color,
+            alpha: union,
+            mask: W::ALL,
+        }]
+    };
+    // Colour only, then the part of the triangle over an empty target, then
+    // the alpha, so that each pass reads the alpha of the target as it was.
+    let three = |first| {
+        vec![
+            Pass {
+                color: first,
+                alpha: union,
+                mask: W::RED | W::GREEN | W::BLUE,
+            },
+            Pass {
+                color: component(F::OneMinusDstAlpha, F::One, Op::Add),
+                alpha: union,
+                mask: W::RED | W::GREEN | W::BLUE,
+            },
+            Pass {
+                color: union,
+                alpha: union,
+                mask: W::ALPHA,
+            },
+        ]
+    };
+    match mode {
+        BlendMode::Normal => one(union),
+        BlendMode::Add => one(component(F::One, F::One, Op::Add)),
+        BlendMode::Screen => one(component(F::One, F::OneMinusSrc, Op::Add)),
+        BlendMode::Exclusion | BlendMode::Difference => {
+            one(component(F::OneMinusDst, F::OneMinusSrc, Op::Add))
+        }
+        BlendMode::Lighten => one(component(F::One, F::One, Op::Max)),
+        BlendMode::Multiply | BlendMode::Overlay => {
+            three(component(F::Dst, F::OneMinusSrcAlpha, Op::Add))
+        }
+        BlendMode::Darken => three(component(F::One, F::One, Op::Min)),
+        BlendMode::Subtract => three(component(F::DstAlpha, F::One, Op::ReverseSubtract)),
+    }
+}
+
 /// Draws vector scenes into [`WORKING_FORMAT`] images.
 pub struct VectorRenderer {
-    pipeline: wgpu::RenderPipeline,
+    /// The passes that draw triangles of each blend mode, in the order of
+    /// [`BlendMode::ALL`].
+    pipelines: Vec<Vec<wgpu::RenderPipeline>>,
     bind_group: wgpu::BindGroup,
     image_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -163,46 +242,51 @@ impl VectorRenderer {
             immediate_size: 0,
         });
         let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4];
-        let premultiplied = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("vector"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &attributes,
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: WORKING_FORMAT,
-                    blend: Some(wgpu::BlendState {
-                        color: premultiplied,
-                        alpha: premultiplied,
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: samples,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipelines: Vec<Vec<wgpu::RenderPipeline>> = BlendMode::ALL
+            .iter()
+            .map(|&mode| {
+                passes(mode)
+                    .into_iter()
+                    .map(|pass| {
+                        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                            label: Some("vector"),
+                            layout: Some(&layout),
+                            vertex: wgpu::VertexState {
+                                module: &shader,
+                                entry_point: Some("vs_main"),
+                                compilation_options: Default::default(),
+                                buffers: &[Some(wgpu::VertexBufferLayout {
+                                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                                    step_mode: wgpu::VertexStepMode::Vertex,
+                                    attributes: &attributes,
+                                })],
+                            },
+                            fragment: Some(wgpu::FragmentState {
+                                module: &shader,
+                                entry_point: Some("fs_main"),
+                                compilation_options: Default::default(),
+                                targets: &[Some(wgpu::ColorTargetState {
+                                    format: WORKING_FORMAT,
+                                    blend: Some(wgpu::BlendState {
+                                        color: pass.color,
+                                        alpha: pass.alpha,
+                                    }),
+                                    write_mask: pass.mask,
+                                })],
+                            }),
+                            primitive: wgpu::PrimitiveState::default(),
+                            depth_stencil: None,
+                            multisample: wgpu::MultisampleState {
+                                count: samples,
+                                ..Default::default()
+                            },
+                            multiview_mask: None,
+                            cache: None,
+                        })
+                    })
+                    .collect()
+            })
+            .collect();
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("vector params"),
             size: PARAMS_SIZE,
@@ -254,7 +338,7 @@ impl VectorRenderer {
             },
         );
         Self {
-            pipeline,
+            pipelines,
             bind_group,
             image_layout,
             sampler,
@@ -420,7 +504,6 @@ impl VectorRenderer {
             if let (true, Some(vertices), Some(indices)) =
                 (has_triangles, &self.vertices, &self.indices)
             {
-                pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 pass.set_vertex_buffer(0, vertices.buffer.slice(..));
                 pass.set_index_buffer(indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -440,7 +523,14 @@ impl VectorRenderer {
                         &image_groups(&self.image_layout, &self.sampler, device, view),
                         &[],
                     );
-                    pass.draw_indexed(batch.indices.clone(), 0, 0..1);
+                    let mode = BlendMode::ALL
+                        .iter()
+                        .position(|m| *m == batch.blend)
+                        .unwrap_or(0);
+                    for each in &self.pipelines[mode] {
+                        pass.set_pipeline(each);
+                        pass.draw_indexed(batch.indices.clone(), 0, 0..1);
+                    }
                 }
             }
         }

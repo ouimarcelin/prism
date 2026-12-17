@@ -27,3 +27,8 @@ Une seule scène s'affichait à la fois, avec un fondu quand on en rappelait une
 - Le fondu de rappel n'a pas lieu quand plusieurs scènes sont affichées ou qu'une scène a des réglages de calque : c'est une coupe.
 - L'éditeur ne montre que la scène éditée sur le plan de travail ; l'empilement se voit dans la sortie.
 - L'ensemble affiché n'est pas enregistré avec le projet.
+
+## Correctifs (2026-12-17)
+
+- Les modes de fusion des formes (panneau des calques) n'étaient pas dessinés : le moteur ignorait `Item.blend_mode`. `VectorRenderer` dessine maintenant chaque lot de triangles avec son mode, en une à trois passes à fonction fixe, selon la formule du compositeur `(1 - sa)·dst + (1 - da)·src + sa·da·B`. Exact sur un fond opaque ; sur un fond vide, la forme se montre telle quelle. Addition, Produit, Écran, Éclaircir, Assombrir, Soustraction et Exclusion sont exacts. **Différence** prend Exclusion et **Superposition** prend Produit (approximation : le mélange fixe du GPU ne sait pas faire l'absolu ni le choix selon le fond). Le mode d'un groupe vaut pour ses membres qui n'ont pas le leur ; le groupe n'est pas isolé.
+- Changer le mode d'une scène vidait l'ensemble des scènes affichées ensemble (le réglage du calque et le renommage comptaient comme un changement de rangs) : la scène du dessous disparaissait. Seuls ajout, suppression, duplication et déplacement le vident.
