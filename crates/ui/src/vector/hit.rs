@@ -14,10 +14,10 @@ fn item_hit(item: &Item, p: Pos, tolerance: f32) -> bool {
         ItemKind::Group { children, .. } => children.iter().any(|c| item_hit(c, p, tolerance)),
         ItemKind::Shape { anchors, closed } => {
             let state = item.appearance.active_state();
-            if *closed && state.fill.is_some() && contains(anchors, true, p) {
+            if *closed && state.fill().is_some() && contains(anchors, true, p) {
                 return true;
             }
-            let reach = if state.stroke.is_some() {
+            let reach = if state.stroke().is_some() {
                 item.appearance.stroke_style.width / 2.0
             } else {
                 0.0

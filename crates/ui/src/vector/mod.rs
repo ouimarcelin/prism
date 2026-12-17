@@ -6,6 +6,7 @@
 mod appearance;
 pub(crate) mod editor;
 mod effects;
+mod generator_picker;
 pub(crate) mod hit;
 pub(crate) mod icons;
 pub(crate) mod import;

@@ -107,7 +107,7 @@ fn the_rectangle_tool_draws_from_corner_to_corner_and_selects_it() {
             .unwrap()
             .appearance
             .active_state()
-            .fill
+            .fill()
             .is_some()
     );
 }
@@ -573,7 +573,7 @@ fn pen_clicks_make_an_open_path_of_corner_points() {
             .unwrap()
             .appearance
             .active_state()
-            .stroke
+            .stroke()
             .is_some()
     );
     assert!(e.key(&mut scene, EditKey::Enter, NONE));
@@ -655,7 +655,7 @@ fn clicking_the_first_point_closes_the_path_and_fills_it() {
             .unwrap()
             .appearance
             .active_state()
-            .fill
+            .fill()
             .is_some()
     );
     // The path is done: the next click starts another one.

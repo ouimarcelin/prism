@@ -1,10 +1,13 @@
-//! A paint of the selection as a block with a header and one row: the
-//! title with its menu of kinds and its add button, then a pill holding
-//! the swatch, the hex code and the opacity, the eye and the remove
-//! button. The block of the outline adds its weight and dashes.
+//! The paints of the selection as stacks, like layers: a header with the
+//! title and its add menu, then a row per paint, front first. A row holds
+//! a pill with the swatch, the hex code and the opacity, the button that
+//! folds its settings, the buttons that move it in the stack, the eye and
+//! the remove button. The stack of the outline adds its weight and dashes.
 
 use egui::{Color32, Sense, Stroke, StrokeKind, vec2};
-use prism_core::vector::{Paint, StrokeStyle};
+use prism_core::MediaSource;
+use prism_core::vector::{Gradient, Paint, Stack, State, StrokeStyle};
+use prism_fx::find_generator;
 
 use super::icons::{Glyph, bare_icon_button, draw_glyph};
 use super::paint::{Kind, choose, kind_of, paint_details};
@@ -42,34 +45,34 @@ pub(crate) fn parse_hex(text: &str, from: [f32; 4]) -> Option<[f32; 4]> {
     Some([channel(16), channel(8), channel(0), from[3]])
 }
 
-/// Where the paint put aside by the eye waits, per item and paint.
-fn stash_id(ui: &egui::Ui, salt: &str, owner: u64) -> egui::Id {
-    ui.make_persistent_id(("paint-stash", salt, owner))
-}
-
-/// One paint of the selection: `paint`, or what the eye put aside for
-/// `owner`. `start` is the paint the add button creates. `extra` draws the
-/// rows under the colour row. Returns whether the paint changed.
-pub(crate) fn paint_block(
+/// One stack of paints of the selection (the fills or the outlines): a
+/// header with the title and the add menu, then a row per paint, the
+/// front-most first like the layers. A row holds the pill (swatch, code and
+/// opacity), the button that unfolds the details of the paint, the buttons
+/// that bring it forward or send it back, the eye and the remove button.
+/// `start` is the colour the add menu creates. `extra` draws what is under
+/// the rows (the weight and dashes of an outline); it is told whether no
+/// paint is drawn.
+pub(crate) fn paint_stack(
     ui: &mut egui::Ui,
-    salt: &str,
+    stack: Stack,
     owner: u64,
     title: &str,
-    paint: &mut Option<Paint>,
+    state: &mut State,
     start: Paint,
     extra: impl FnOnce(&mut egui::Ui, bool),
-) -> bool {
-    let palette = theme::palette(ui);
-    let stash = stash_id(ui, salt, owner);
-    let mut hidden: Option<Paint> = ui.data(|d| d.get_temp(stash));
-    if paint.is_some() {
-        hidden = None;
-    }
-    let before = (paint.clone(), hidden.clone());
-    let kind = kind_of(paint.as_ref().or(hidden.as_ref()));
-    let has_row = paint.is_some() || hidden.is_some();
+) {
+    let (noun, tag) = match stack {
+        Stack::Fills => ("un remplissage", "fills"),
+        Stack::Strokes => ("un tracé", "strokes"),
+    };
+    let fold_key = ui.make_persistent_id(("paint-fold", tag, owner));
+    let count = state.stack(stack).len();
+    let mut folds: Vec<Option<bool>> = ui.data(|d| d.get_temp(fold_key)).unwrap_or_default();
+    folds.resize(count, None);
 
-    // Header: title, then the kinds and the add button at the right.
+    // Header: the title, and the add menu at the right.
+    let mut added: Option<Paint> = None;
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new(title)
@@ -77,12 +80,148 @@ pub(crate) fn paint_block(
                 .size(theme::SIZE_BODY + 1.0),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if bare_icon_button(ui, Glyph::Plus, "Ajouter", !has_row).clicked() {
-                *paint = Some(start.clone());
+            let plus = bare_icon_button(ui, Glyph::Plus, &format!("Ajouter {noun}"), true);
+            egui::Popup::menu(&plus).show(|ui| {
+                // The pictures of the generators start drawing now, so that
+                // they are there when one is picked.
+                let _ = prism_engine::generator_previews();
+                for option in Kind::ALL {
+                    if option == Kind::None || !ui.button(option.label()).clicked() {
+                        continue;
+                    }
+                    if option == Kind::Colour {
+                        added = Some(start.clone());
+                    } else {
+                        let mut made = None;
+                        choose(option, &mut made);
+                        added = made;
+                    }
+                    ui.close();
+                }
+            });
+        });
+    });
+    if let Some(paint) = added {
+        state.add_paint(stack, paint);
+        folds.push(None);
+    }
+
+    enum Action {
+        Forward(usize),
+        Back(usize),
+        Eye(usize),
+        Remove(usize),
+        Fold(usize, bool),
+    }
+    let mut action = None;
+    let count = state.stack(stack).len();
+    let palette = theme::palette(ui);
+    for index in (0..count).rev() {
+        if index + 1 < count {
+            ui.add_space(theme::SPACE_1);
+        }
+        let off = state.is_hidden(stack, index);
+        let kind = kind_of(state.stack(stack).get(index));
+        let folded = folds[index].unwrap_or(kind == Kind::Colour);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+            let buttons = if count > 1 { 5.0 } else { 3.0 };
+            let width =
+                ui.available_width() - buttons * theme::CONTROL_HEIGHT - buttons * theme::SPACE_2;
+            egui::Frame::new()
+                .fill(palette.bg_secondary)
+                .corner_radius(theme::RADIUS)
+                .inner_margin(egui::Margin::symmetric(6, 0))
+                .show(ui, |ui| {
+                    ui.set_width(width.max(96.0) - 12.0);
+                    ui.set_height(theme::CONTROL_HEIGHT);
+                    ui.add_enabled_ui(!off, |ui| {
+                        if let Some(paint) = state.paint_mut(stack, index) {
+                            pill(ui, (tag, owner, index), paint);
+                        }
+                    });
+                });
+            if bare_icon_button(
+                ui,
+                Glyph::Sliders,
+                if folded {
+                    "Déplier les réglages"
+                } else {
+                    "Replier les réglages"
+                },
+                true,
+            )
+            .clicked()
+            {
+                action = Some(Action::Fold(index, !folded));
             }
-            let kinds =
-                bare_icon_button(ui, Glyph::Grid, "Type : couleur, dégradé, source…", has_row);
-            egui::Popup::menu(&kinds).show(|ui| {
+            if count > 1 {
+                if bare_icon_button(ui, Glyph::Up, "Avancer d'un rang", index + 1 < count).clicked()
+                {
+                    action = Some(Action::Forward(index));
+                }
+                if bare_icon_button(ui, Glyph::Down, "Reculer d'un rang", index > 0).clicked() {
+                    action = Some(Action::Back(index));
+                }
+            }
+            let (glyph, tip) = if off {
+                (Glyph::EyeOff, "Afficher")
+            } else {
+                (Glyph::Eye, "Masquer")
+            };
+            if bare_icon_button(ui, glyph, tip, true).clicked() {
+                action = Some(Action::Eye(index));
+            }
+            if bare_icon_button(ui, Glyph::Minus, "Retirer", true).clicked() {
+                action = Some(Action::Remove(index));
+            }
+        });
+        if !folded && !off {
+            let salt = format!("{tag}-{owner}-{index}");
+            if let Some(paint) = state.paint_mut(stack, index) {
+                ui.add_space(theme::SPACE_1);
+                kind_row(ui, &salt, paint);
+                paint_details(ui, &salt, paint);
+                ui.add_space(theme::SPACE_1);
+            }
+        }
+    }
+
+    match action {
+        Some(Action::Fold(index, folded)) => folds[index] = Some(folded),
+        Some(Action::Eye(index)) => {
+            let hidden = state.is_hidden(stack, index);
+            state.set_hidden(stack, index, !hidden);
+        }
+        Some(Action::Remove(index)) => {
+            state.remove_paint(stack, index);
+            folds.remove(index);
+        }
+        Some(Action::Forward(index)) => {
+            state.move_paint(stack, index, index + 1);
+            folds.swap(index, index + 1);
+        }
+        Some(Action::Back(index)) => {
+            state.move_paint(stack, index, index - 1);
+            folds.swap(index, index - 1);
+        }
+        None => {}
+    }
+    ui.data_mut(|d| d.insert_temp(fold_key, folds));
+
+    if count > 0 {
+        extra(ui, state.visible(stack).next().is_none());
+    }
+}
+
+/// The kind of a paint, changeable.
+fn kind_row(ui: &mut egui::Ui, salt: &str, paint: &mut Paint) {
+    let kind = kind_of(Some(paint));
+    ui.horizontal(|ui| {
+        super::section::property_label(ui, "Type");
+        egui::ComboBox::from_id_salt(("paint kind", salt))
+            .selected_text(kind.label())
+            .show_ui(ui, |ui| {
                 for option in Kind::ALL {
                     if option == Kind::None {
                         continue;
@@ -92,81 +231,27 @@ pub(crate) fn paint_block(
                         .clicked()
                         && option != kind
                     {
-                        let mut now = paint.clone().or_else(|| hidden.take());
-                        choose(option, &mut now);
-                        *paint = now;
-                        ui.close();
+                        let mut now = Some(paint.clone());
+                        if choose(option, &mut now)
+                            && let Some(made) = now
+                        {
+                            *paint = made;
+                        }
                     }
                 }
             });
-        });
     });
-
-    if has_row {
-        let shown = paint.clone().or_else(|| hidden.clone());
-        let off = paint.is_none();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-            // The pill.
-            let width = ui.available_width() - 2.0 * theme::CONTROL_HEIGHT - 2.0 * theme::SPACE_2;
-            egui::Frame::new()
-                .fill(palette.bg_secondary)
-                .corner_radius(theme::RADIUS)
-                .inner_margin(egui::Margin::symmetric(6, 0))
-                .show(ui, |ui| {
-                    ui.set_width(width.max(120.0) - 12.0);
-                    ui.set_height(theme::CONTROL_HEIGHT);
-                    ui.add_enabled_ui(!off, |ui| {
-                        pill(ui, salt, owner, paint, shown.as_ref(), kind)
-                    });
-                });
-            let (glyph, tip) = if off {
-                (Glyph::EyeOff, "Afficher")
-            } else {
-                (Glyph::Eye, "Masquer")
-            };
-            if bare_icon_button(ui, glyph, tip, true).clicked() {
-                if off {
-                    *paint = hidden.take();
-                } else {
-                    hidden = paint.take();
-                }
-            }
-            if bare_icon_button(ui, Glyph::Minus, "Retirer", true).clicked() {
-                *paint = None;
-                hidden = None;
-            }
-        });
-        if !off {
-            paint_details(ui, &format!("{salt}-{owner}"), paint);
-        }
-        extra(ui, off);
-    }
-
-    match &hidden {
-        Some(paint) => ui.data_mut(|d| {
-            d.insert_temp(stash, paint.clone());
-        }),
-        None => ui.data_mut(|d| d.remove::<Paint>(stash)),
-    }
-    (paint.clone(), hidden) != before
 }
 
-/// Swatch, code and opacity of a paint.
-fn pill(
-    ui: &mut egui::Ui,
-    salt: &str,
-    owner: u64,
-    paint: &mut Option<Paint>,
-    shown: Option<&Paint>,
-    kind: Kind,
-) {
+/// What a paint looks like in its row: a swatch and, for a colour, its code
+/// and opacity; for the others, a picture and a name.
+fn pill(ui: &mut egui::Ui, at: (&str, u64, usize), paint: &mut Paint) {
     let palette = theme::palette(ui);
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = theme::SPACE_2;
         ui.spacing_mut().interact_size.x = 28.0;
-        match (paint.as_mut(), shown) {
-            (Some(Paint::Solid { color }), _) => {
+        match paint {
+            Paint::Solid { color } => {
                 let [r, g, b, a] = color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
                 let mut swatch = Color32::from_rgba_unmultiplied(r, g, b, a);
                 if egui::color_picker::color_edit_button_srgba(
@@ -179,7 +264,7 @@ fn pill(
                     *color = swatch.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
                 }
                 // The code, kept as typed while the field has the keyboard.
-                let key = ui.make_persistent_id(("hex", salt, owner));
+                let key = ui.make_persistent_id(("hex", at));
                 let mut text = ui
                     .data(|d| d.get_temp::<String>(key))
                     .unwrap_or_else(|| hex_of(*color));
@@ -214,27 +299,71 @@ fn pill(
                     color[3] = percent / 100.0;
                 }
             }
-            (_, Some(Paint::Solid { color })) => {
-                // Put aside by the eye: shown, not editable.
-                let [r, g, b, a] = color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
-                let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, 3.0, Color32::from_rgba_unmultiplied(r, g, b, a));
-                ui.label(hex_of(*color));
-            }
-            _ => {
-                let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                ui.painter().rect_filled(rect, 3.0, palette.bg_strong);
-                ui.painter().rect_stroke(
-                    rect,
-                    3.0,
-                    Stroke::new(1.0, palette.border),
-                    StrokeKind::Inside,
-                );
-                ui.label(kind.label());
+            other => {
+                let (rect, _) = ui.allocate_exact_size(vec2(26.0, 16.0), Sense::hover());
+                let name = match other {
+                    Paint::Gradient(gradient) => {
+                        gradient_swatch(ui.painter(), rect, gradient);
+                        "Dégradé".to_owned()
+                    }
+                    Paint::Source { source } => source_swatch(ui, rect, source),
+                    Paint::Solid { .. } => String::new(),
+                };
+                ui.add(egui::Label::new(name).truncate());
             }
         }
     });
+}
+
+/// A gradient across `rect`, stop by stop.
+fn gradient_swatch(painter: &egui::Painter, rect: egui::Rect, gradient: &Gradient) {
+    let colour = |c: [f32; 4]| {
+        let [r, g, b, a] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        Color32::from_rgba_unmultiplied(r, g, b, a)
+    };
+    let mut mesh = egui::Mesh::default();
+    for (position, color) in &gradient.stops {
+        let x = rect.left() + rect.width() * position.clamp(0.0, 1.0);
+        let at = mesh.vertices.len() as u32;
+        mesh.colored_vertex(egui::pos2(x, rect.top()), colour(*color));
+        mesh.colored_vertex(egui::pos2(x, rect.bottom()), colour(*color));
+        if at >= 2 {
+            mesh.add_triangle(at - 2, at - 1, at);
+            mesh.add_triangle(at - 1, at, at + 1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The picture of a source: the generator's own, or a plain frame. Returns
+/// the name shown beside it.
+fn source_swatch(ui: &egui::Ui, rect: egui::Rect, source: &MediaSource) -> String {
+    let palette = theme::palette(ui);
+    match source {
+        MediaSource::Generator { generator } => {
+            let texture = super::generator_picker::picture(ui.ctx(), &generator.kind, true);
+            super::generator_picker::draw_picture(ui, rect, texture.as_ref(), 3.0);
+            find_generator(&generator.kind)
+                .map_or("Générateur".to_owned(), |i| i.label.to_owned())
+        }
+        other => {
+            ui.painter().rect_filled(rect, 3.0, palette.bg_strong);
+            ui.painter().rect_stroke(
+                rect,
+                3.0,
+                Stroke::new(1.0, palette.border),
+                StrokeKind::Inside,
+            );
+            match other {
+                MediaSource::Camera { name, .. } if !name.is_empty() => name.clone(),
+                MediaSource::Camera { .. } => "Caméra".to_owned(),
+                MediaSource::File { path } => path
+                    .file_name()
+                    .map_or("Fichier".to_owned(), |n| n.to_string_lossy().into_owned()),
+                _ => "Source".to_owned(),
+            }
+        }
+    }
 }
 
 fn divider(ui: &mut egui::Ui, color: Color32) {

@@ -37,7 +37,7 @@ pub(crate) fn macro_usage(scene: &Scene) -> [usize; DASHBOARD_SIZE] {
         for item in list {
             item.effects.iter().for_each(|e| effect(e, out));
             for state in item.appearance.states() {
-                for paint in [&state.fill, &state.stroke].into_iter().flatten() {
+                for paint in state.paints() {
                     if let Paint::Source {
                         source: MediaSource::Generator { generator },
                     } = paint

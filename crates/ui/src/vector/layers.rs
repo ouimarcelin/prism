@@ -186,8 +186,8 @@ pub(super) fn thumbnail(painter: &Painter, rect: Rect, item: &Item, palette: &Pa
         .map(|p| inner.center() + vec2((p.x - center.x) * k, (p.y - center.y) * k))
         .collect();
     let state = item.appearance.active_state();
-    let fill = swatch(state.fill.as_ref(), palette);
-    let outline = swatch(state.stroke.as_ref(), palette);
+    let fill = swatch(state.fill(), palette);
+    let outline = swatch(state.stroke(), palette);
     // A shape with neither paint would vanish: draw it in the label colour.
     let outline = outline.or_else(|| fill.is_none().then_some(palette.text_secondary));
     let stroke = Stroke::new(

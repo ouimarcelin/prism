@@ -4,7 +4,7 @@
 //! other settings of the item as a whole.
 
 use egui::{Color32, Sense, vec2};
-use prism_core::vector::{Item, ItemId, ItemKind, Paint, Scene};
+use prism_core::vector::{Item, ItemId, ItemKind, Paint, Scene, Stack};
 
 use super::icons::{Glyph, icon_button};
 use super::layers::thumbnail;
@@ -36,21 +36,21 @@ pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, sce
         return;
     };
     let group = matches!(item.kind, ItemKind::Group { .. });
-    let state = item.appearance.active_state();
-    let (mut fill, mut stroke) = (state.fill.clone(), state.stroke.clone());
-    let (before_fill, before_stroke) = (fill.clone(), stroke.clone());
+    let before = item.appearance.active_state().clone();
+    let mut edited = before.clone();
     let mut style = item.appearance.stroke_style.clone();
     let before_style = style.clone();
 
     if summary(ui, item, ids.len()) {
-        std::mem::swap(&mut fill, &mut stroke);
+        std::mem::swap(&mut edited.fills, &mut edited.strokes);
+        std::mem::swap(&mut edited.hidden_fills, &mut edited.hidden_strokes);
     }
     ui.add_space(theme::SPACE_1);
     if group {
         ui.add(
             egui::Label::new(
                 egui::RichText::new(
-                    "Le fond et le contour d'un groupe remplacent ceux de ses membres.",
+                    "Les fonds et les contours d'un groupe remplacent ceux de ses membres.",
                 )
                 .color(theme::palette(ui).text_tertiary),
             )
@@ -59,49 +59,57 @@ pub(crate) fn appearance_panel(ui: &mut egui::Ui, workspace: &mut Workspace, sce
     }
     let owner = egui::Id::new(first).value();
     ui.add_space(theme::SPACE_2);
-    super::paint_block::paint_block(
+    super::paint_block::paint_stack(
         ui,
-        "fill",
+        Stack::Fills,
         owner,
         "Remplissage",
-        &mut fill,
+        &mut edited,
         Paint::Solid {
             color: [0.94, 0.94, 0.94, 1.0],
         },
         |_, _| {},
     );
     ui.add_space(theme::SPACE_3);
-    super::paint_block::paint_block(
+    super::paint_block::paint_stack(
         ui,
-        "stroke",
+        Stack::Strokes,
         owner,
         "Tracé",
-        &mut stroke,
+        &mut edited,
         Paint::Solid {
             color: [0.0, 0.0, 0.0, 1.0],
         },
         |ui, off| super::paint_block::stroke_rows(ui, &mut style, off),
     );
 
+    // Only what changed is written, to every selected item.
+    let fills_changed = edited.fills != before.fills || edited.hidden_fills != before.hidden_fills;
+    let strokes_changed =
+        edited.strokes != before.strokes || edited.hidden_strokes != before.hidden_strokes;
     for id in ids {
         let Some(item) = scene.find_mut(id) else {
             continue;
         };
-        if fill != before_fill {
-            item.appearance.active_state_mut().fill = fill.clone();
+        if fills_changed {
+            let state = item.appearance.active_state_mut();
+            state.fills = edited.fills.clone();
+            state.hidden_fills = edited.hidden_fills.clone();
         }
-        if stroke != before_stroke {
-            item.appearance.active_state_mut().stroke = stroke.clone();
+        if strokes_changed {
+            let state = item.appearance.active_state_mut();
+            state.strokes = edited.strokes.clone();
+            state.hidden_strokes = edited.hidden_strokes.clone();
         }
         if style != before_style {
             item.appearance.stroke_style = style.clone();
         }
     }
     // The next shapes look like the one just edited, when it is a colour.
-    if let Some(Paint::Solid { color }) = &fill {
+    if let Some(Paint::Solid { color }) = edited.fill() {
         editor.style.fill = Some(*color);
     }
-    if let Some(Paint::Solid { color }) = &stroke {
+    if let Some(Paint::Solid { color }) = edited.stroke() {
         editor.style.stroke = Some(*color);
     }
 }

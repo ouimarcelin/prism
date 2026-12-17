@@ -174,7 +174,6 @@ pub(crate) enum Glyph {
     Search,
     Close,
     EyeOff,
-    Grid,
     Sliders,
     Weight,
 }
@@ -325,11 +324,6 @@ pub(crate) fn draw_glyph(painter: &Painter, rect: Rect, glyph: Glyph, color: Col
                 .collect();
             painter.add(open(&lens));
             painter.line_segment([frame.at(3.0, 13.0), frame.at(13.0, 3.0)], line);
-        }
-        Glyph::Grid => {
-            for (x, y) in [(4.8, 4.8), (11.2, 4.8), (4.8, 11.2), (11.2, 11.2)] {
-                painter.circle_stroke(frame.at(x, y), 2.3 * scale, line);
-            }
         }
         Glyph::Sliders => {
             for (y, knob) in [(4.5, 10.0), (8.0, 5.5), (11.5, 9.0)] {

@@ -10,7 +10,7 @@ mod geometry;
 mod item;
 mod scene;
 
-pub use appearance::{Appearance, Cap, Gradient, Join, Paint, State, StrokeStyle};
+pub use appearance::{Appearance, Cap, Gradient, Join, Paint, Stack, State, StrokeStyle};
 pub use edit::{
     Affine, contains, distance_to_path, ellipse, flatten, nearest_on_path, point_at, rectangle,
     remove_anchor, split_segment,

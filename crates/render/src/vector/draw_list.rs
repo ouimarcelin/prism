@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use prism_core::MediaSource;
-use prism_core::vector::{Gradient, Item, ItemId, ItemKind, Paint, Scene, StrokeStyle};
+use prism_core::vector::{Gradient, Item, ItemId, ItemKind, Paint, Scene, Stack, StrokeStyle};
 
 use super::tessellate::{Mesh, fill_mesh, stroke_mesh};
 
@@ -284,8 +284,8 @@ fn push(
 /// What a group paints its members with, in place of their own paint.
 #[derive(Clone)]
 struct Inherited {
-    fill: Option<Paint>,
-    stroke: Option<Paint>,
+    fills: Vec<Paint>,
+    strokes: Vec<Paint>,
     /// Where the paint is spread: the bounds of the group.
     area: ([f32; 2], [f32; 2]),
 }
@@ -351,21 +351,26 @@ fn walk(
                 ItemKind::Group { children, .. } => {
                     // A group that paints replaces the paint of its
                     // members, spread over the group as a whole.
-                    let own = (state.fill.is_some() || state.stroke.is_some()).then(|| Inherited {
-                        fill: state
-                            .fill
-                            .clone()
-                            .or(inherited.and_then(|i| i.fill.clone())),
-                        stroke: state
-                            .stroke
-                            .clone()
-                            .or(inherited.and_then(|i| i.stroke.clone())),
-                        area: ctx
-                            .scene
-                            .bounds_of(item.id)
-                            .map(|b| ([b.min.x, b.min.y], [b.max.x, b.max.y]))
-                            .unwrap_or_default(),
-                    });
+                    let own_fills: Vec<Paint> = state.visible(Stack::Fills).cloned().collect();
+                    let own_strokes: Vec<Paint> = state.visible(Stack::Strokes).cloned().collect();
+                    let own =
+                        (!own_fills.is_empty() || !own_strokes.is_empty()).then(|| Inherited {
+                            fills: if own_fills.is_empty() {
+                                inherited.map(|i| i.fills.clone()).unwrap_or_default()
+                            } else {
+                                own_fills
+                            },
+                            strokes: if own_strokes.is_empty() {
+                                inherited.map(|i| i.strokes.clone()).unwrap_or_default()
+                            } else {
+                                own_strokes
+                            },
+                            area: ctx
+                                .scene
+                                .bounds_of(item.id)
+                                .map(|b| ([b.min.x, b.min.y], [b.max.x, b.max.y]))
+                                .unwrap_or_default(),
+                        });
                     let passed = own.as_ref().or(inherited);
                     walk(ctx, children, &transform, opacity, passed, cache, out);
                 }
@@ -376,20 +381,25 @@ fn walk(
                     let Some((fill, stroke)) = cache.meshes(item) else {
                         continue;
                     };
-                    let (fill_paint, fill_area) = match inherited.and_then(|i| i.fill.as_ref()) {
-                        Some(paint) => (Some(paint), inherited.map_or(own_area, |i| i.area)),
-                        None => (state.fill.as_ref(), own_area),
-                    };
-                    let (stroke_paint, stroke_area) =
-                        match inherited.and_then(|i| i.stroke.as_ref()) {
-                            Some(paint) => (Some(paint), inherited.map_or(own_area, |i| i.area)),
-                            None => (state.stroke.as_ref(), own_area),
+                    // A group's paint replaces its members', one stack at a
+                    // time; every paint of the stack is drawn, back first.
+                    let shown_fills: Vec<&Paint> = state.visible(Stack::Fills).collect();
+                    let shown_strokes: Vec<&Paint> = state.visible(Stack::Strokes).collect();
+                    let (fills, fill_area): (Vec<&Paint>, _) =
+                        match inherited.filter(|i| !i.fills.is_empty()) {
+                            Some(i) => (i.fills.iter().collect(), i.area),
+                            None => (shown_fills, own_area),
                         };
-                    if let Some(paint) = fill_paint {
+                    let (strokes, stroke_area): (Vec<&Paint>, _) =
+                        match inherited.filter(|i| !i.strokes.is_empty()) {
+                            Some(i) => (i.strokes.iter().collect(), i.area),
+                            None => (shown_strokes, own_area),
+                        };
+                    for paint in fills {
                         let paint = colouring(paint, &mut out.sources);
                         push(out, fill, &paint, opacity, &transform, fill_area);
                     }
-                    if let Some(paint) = stroke_paint {
+                    for paint in strokes {
                         let paint = colouring(paint, &mut out.sources);
                         push(out, stroke, &paint, opacity, &transform, stroke_area);
                     }
@@ -440,6 +450,37 @@ mod tests {
 
     fn draw(scene: &Scene) -> Draw {
         draw_list(scene, &mut MeshCache::default())
+    }
+
+    #[test]
+    fn every_fill_and_stroke_of_the_stack_is_drawn_back_first() {
+        let mut scene = Scene::new("s");
+        let id = filled(&mut scene, 0.0);
+        let blue = Paint::Solid {
+            color: [0.0, 0.0, 1.0, 1.0],
+        };
+        let state = scene.find_mut(id).unwrap().appearance.active_state_mut();
+        state.fills.push(blue.clone());
+        state.strokes.push(blue);
+        let out = draw(&scene);
+        let first = out.vertices[out.indices[0] as usize].color;
+        let last = out.vertices[*out.indices.last().unwrap() as usize].color;
+        assert_eq!(first, [1.0, 0.0, 0.0, 1.0], "the back fill is drawn first");
+        assert_eq!(last, [0.0, 0.0, 1.0, 1.0], "the front stroke is drawn last");
+        let reds = out
+            .vertices
+            .iter()
+            .filter(|v| v.color == [1.0, 0.0, 0.0, 1.0])
+            .count();
+        let blues = out
+            .vertices
+            .iter()
+            .filter(|v| v.color == [0.0, 0.0, 1.0, 1.0])
+            .count();
+        assert!(
+            reds > 0 && blues > reds,
+            "a fill and a stroke in blue came after the red fill"
+        );
     }
 
     #[test]
@@ -606,13 +647,13 @@ mod tests {
 
     fn two_states(scene: &mut Scene, x: f32) -> ItemId {
         let id = filled(scene, x);
-        let blue = prism_core::vector::State {
-            name: "bleu".into(),
-            fill: Some(Paint::Solid {
+        let blue = prism_core::vector::State::new(
+            "bleu",
+            Some(Paint::Solid {
                 color: [0.0, 0.0, 1.0, 1.0],
             }),
-            stroke: None,
-        };
+            None,
+        );
         let item = scene.find_mut(id).unwrap();
         item.appearance.add_state(blue);
         item.appearance.set_active(1).unwrap();
@@ -634,9 +675,13 @@ mod tests {
         let mut two = Scene::new("b");
         let id = filled(&mut two, 40.0);
         let src = camera("cam");
-        two.find_mut(id).unwrap().appearance.active_state_mut().fill = Some(Paint::Source {
-            source: src.clone(),
-        });
+        two.find_mut(id)
+            .unwrap()
+            .appearance
+            .active_state_mut()
+            .set_fill(Some(Paint::Source {
+                source: src.clone(),
+            }));
         let mut cache = MeshCache::default();
         let a = draw_list(&one, &mut cache);
         let b = draw_list(&two, &mut cache);
@@ -723,13 +768,13 @@ mod tests {
         let mut scene = Scene::new("s");
         let a = filled(&mut scene, 0.0);
         let group = scene.group(&[a]).unwrap();
-        let blue = prism_core::vector::State {
-            name: "bleu".into(),
-            fill: Some(Paint::Solid {
+        let blue = prism_core::vector::State::new(
+            "bleu",
+            Some(Paint::Solid {
                 color: [0.0, 0.0, 1.0, 1.0],
             }),
-            stroke: None,
-        };
+            None,
+        );
         let item = scene.find_mut(group).unwrap();
         item.appearance.add_state(blue);
         item.appearance.set_active(1).unwrap();

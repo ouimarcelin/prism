@@ -370,29 +370,53 @@ fn write_item(out: &mut String, defs: &mut String, item: &Item) {
                 d.push('Z');
             }
             let state = item.appearance.active_state();
-            let _ = write!(out, r#"<path{common} d="{d}""#);
-            paint_attr(state.fill.as_ref(), "fill", defs, out);
-            paint_attr(state.stroke.as_ref(), "stroke", defs, out);
-            if state.stroke.is_some() {
-                let style = &item.appearance.stroke_style;
-                let _ = write!(out, r#" stroke-width="{}""#, style.width);
-                let cap = match style.cap {
-                    Cap::Butt => "butt",
-                    Cap::Round => "round",
-                    Cap::Square => "square",
-                };
-                let join = match style.join {
-                    Join::Miter => "miter",
-                    Join::Round => "round",
-                    Join::Bevel => "bevel",
-                };
-                let _ = write!(out, r#" stroke-linecap="{cap}" stroke-linejoin="{join}""#);
-                if !style.dash.is_empty() {
-                    let list: Vec<String> = style.dash.iter().map(f32::to_string).collect();
-                    let _ = write!(out, r#" stroke-dasharray="{}""#, list.join(" "));
-                }
+            // One element per paint, fills then outlines, back to front.
+            let layers: Vec<(Option<&Paint>, Option<&Paint>)> = state
+                .fills
+                .iter()
+                .map(|f| (Some(f), None))
+                .chain(state.strokes.iter().map(|s| (None, Some(s))))
+                .collect();
+            let layers = if layers.is_empty() {
+                vec![(None, None)]
+            } else {
+                layers
+            };
+            let several = layers.len() > 1;
+            if several {
+                let _ = write!(out, "<g{common}>");
             }
-            out.push_str("/>");
+            for (fill, stroke) in layers {
+                let _ = write!(out, r#"<path d="{d}""#);
+                if !several {
+                    out.push_str(&common);
+                }
+                paint_attr(fill, "fill", defs, out);
+                paint_attr(stroke, "stroke", defs, out);
+                if stroke.is_some() {
+                    let style = &item.appearance.stroke_style;
+                    let _ = write!(out, r#" stroke-width="{}""#, style.width);
+                    let cap = match style.cap {
+                        Cap::Butt => "butt",
+                        Cap::Round => "round",
+                        Cap::Square => "square",
+                    };
+                    let join = match style.join {
+                        Join::Miter => "miter",
+                        Join::Round => "round",
+                        Join::Bevel => "bevel",
+                    };
+                    let _ = write!(out, r#" stroke-linecap="{cap}" stroke-linejoin="{join}""#);
+                    if !style.dash.is_empty() {
+                        let list: Vec<String> = style.dash.iter().map(f32::to_string).collect();
+                        let _ = write!(out, r#" stroke-dasharray="{}""#, list.join(" "));
+                    }
+                }
+                out.push_str("/>");
+            }
+            if several {
+                out.push_str("</g>");
+            }
         }
     }
 }
@@ -432,7 +456,7 @@ mod tests {
         assert_eq!(items.len(), 1);
         let item = &items[0];
         assert_eq!(
-            item.appearance.active_state().fill,
+            item.appearance.active_state().fill().cloned(),
             Some(Paint::Solid {
                 color: [1.0, 0.0, 0.0, 1.0]
             })
@@ -479,7 +503,7 @@ mod tests {
         assert_eq!(anchors.len(), 2);
         assert_ne!(anchors[0].handle_out, anchors[0].position);
         assert_ne!(anchors[1].handle_in, anchors[1].position);
-        assert_eq!(item.appearance.active_state().fill, None);
+        assert_eq!(item.appearance.active_state().fill().cloned(), None);
         let style = &item.appearance.stroke_style;
         assert!((style.width - 4.0).abs() < 1e-3);
         assert_eq!(style.cap, prism_core::vector::Cap::Round);
@@ -521,8 +545,37 @@ mod tests {
         assert_eq!(again[0].name, "duo");
         assert_eq!(again[0].children().len(), 2);
         assert_eq!(
-            again[0].children()[0].appearance.active_state().fill,
-            items[0].children()[0].appearance.active_state().fill
+            again[0].children()[0]
+                .appearance
+                .active_state()
+                .fill()
+                .cloned(),
+            items[0].children()[0]
+                .appearance
+                .active_state()
+                .fill()
+                .cloned()
         );
+    }
+
+    #[test]
+    fn a_shape_with_several_paints_is_written_as_one_path_per_paint_back_to_front() {
+        let mut items = read(
+            &wrap(r##"<rect width="10" height="10" fill="#ff0000"/>"##),
+            SIZE,
+        )
+        .unwrap();
+        let blue = Paint::Solid {
+            color: [0.0, 0.0, 1.0, 1.0],
+        };
+        let state = items[0].appearance.active_state_mut();
+        state.fills.push(blue.clone());
+        state.strokes.push(blue);
+        let text = write(&items, SIZE);
+        assert_eq!(text.matches("<path").count(), 3, "{text}");
+        assert!(text.contains("<g"), "the paints of one shape stay together");
+        let red = text.find("#ff0000").or_else(|| text.find("rgb(255,0,0)"));
+        let blue = text.rfind("#0000ff").or_else(|| text.rfind("rgb(0,0,255)"));
+        assert!(red < blue, "the back paint comes first: {text}");
     }
 }

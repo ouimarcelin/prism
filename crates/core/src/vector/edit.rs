@@ -290,7 +290,7 @@ impl Scene {
                     continue;
                 }
                 for state in item.appearance.states() {
-                    for paint in [&state.fill, &state.stroke].into_iter().flatten() {
+                    for paint in state.paints() {
                         if let Paint::Source { source } = paint
                             && !out.contains(source)
                         {

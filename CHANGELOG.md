@@ -28,6 +28,8 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 
 ### Ajouté
 
+- Plusieurs fonds et plusieurs tracés par élément, ordonnés et repliables comme des calques (ADR 0075). Les anciens projets se lisent toujours.
+- Choix d'un générateur dans une grille d'images de tous les générateurs, avec recherche (ADR 0075).
 - Bascule vers le mode vectoriel (ADR 0060) : « Scène > Réglages… », import de médias en formes remplies, `prism a.mov b.mov` crée une scène par fichier, repères du timecode sur des scènes, touches 1–9 pour rappeler les scènes.
 
 - Barre de scènes (ADR 0059) : ajout, copie, suppression, ordre, nom et durée du fondu ; rappel au clic ou avec les touches 1–9, fondu entre scènes, pilotage par MIDI, OSC (`/prism/scene/<n>`) et repères du timecode.

@@ -57,7 +57,7 @@ pub(crate) fn states_strip(ui: &mut egui::Ui, scene: &mut Scene, ids: &[ItemId])
         .appearance
         .states()
         .iter()
-        .map(|s| swatch(s.fill.as_ref(), palette))
+        .map(|s| swatch(s.fill(), palette))
         .collect();
     let active = item.appearance.active();
     let count = rows.len();
@@ -203,8 +203,8 @@ mod tests {
         assert_eq!(item.appearance.active(), 1);
         assert_eq!(item.appearance.states()[1].name, "État 2");
         assert_eq!(
-            item.appearance.states()[1].fill,
-            item.appearance.states()[0].fill
+            item.appearance.states()[1].fills,
+            item.appearance.states()[0].fills
         );
     }
 

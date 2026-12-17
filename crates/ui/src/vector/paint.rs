@@ -4,7 +4,7 @@
 use egui::Color32;
 use prism_core::vector::{Gradient, Paint};
 use prism_core::{Effect, MediaSource};
-use prism_fx::{GENERATORS, find_generator};
+use prism_fx::find_generator;
 
 use crate::document::{IMAGE_EXTENSIONS, VIDEO_EXTENSIONS};
 
@@ -111,27 +111,14 @@ fn colour_button(ui: &mut egui::Ui, color: &mut [f32; 4]) -> bool {
     changed
 }
 
-/// Settings of a generator: its kind, then one control per setting.
+/// Settings of a generator: its choice by pictures, then one control per
+/// setting.
 fn generator_editor(ui: &mut egui::Ui, id: &str, generator: &mut Effect) -> bool {
-    let mut changed = false;
-    let Some(info) = find_generator(&generator.kind) else {
+    if find_generator(&generator.kind).is_none() {
         ui.label(egui::RichText::new("Générateur inconnu").weak());
         return false;
-    };
-    egui::ComboBox::from_id_salt((id, "generator"))
-        .selected_text(info.label)
-        .show_ui(ui, |ui| {
-            for known in GENERATORS {
-                if ui
-                    .selectable_label(known.kind == info.kind, known.label)
-                    .clicked()
-                    && known.kind != info.kind
-                {
-                    crate::effects::switch_generator(generator, known);
-                    changed = true;
-                }
-            }
-        });
+    }
+    let mut changed = super::generator_picker::generator_picker(ui, id, generator);
     // Settings follow the kind that may just have changed.
     if let Some(info) = find_generator(&generator.kind) {
         changed |= super::effects::params_editor(ui, id, info, generator);
@@ -142,18 +129,17 @@ fn generator_editor(ui: &mut egui::Ui, id: &str, generator: &mut Effect) -> bool
 /// What is under the colour row of a paint: the stops and angle of a
 /// gradient, the settings of a generator, the camera or file of a source.
 /// Returns whether it changed.
-pub(crate) fn paint_details(ui: &mut egui::Ui, id: &str, paint: &mut Option<Paint>) -> bool {
+pub(crate) fn paint_details(ui: &mut egui::Ui, id: &str, paint: &mut Paint) -> bool {
     let mut changed = false;
-    if let Some(Paint::Gradient(gradient)) = paint {
-        ui.horizontal(|ui| {
-            super::section::property_label(ui, "Couleurs");
-            for stop in &mut gradient.stops {
-                changed |= colour_button(ui, &mut stop.1);
-            }
-        });
-    }
     match paint {
-        Some(Paint::Gradient(gradient)) => {
+        Paint::Solid { .. } => {}
+        Paint::Gradient(gradient) => {
+            ui.horizontal(|ui| {
+                super::section::property_label(ui, "Couleurs");
+                for stop in &mut gradient.stops {
+                    changed |= colour_button(ui, &mut stop.1);
+                }
+            });
             ui.horizontal(|ui| {
                 super::section::property_label(ui, "Angle");
                 changed |= ui
@@ -165,7 +151,7 @@ pub(crate) fn paint_details(ui: &mut egui::Ui, id: &str, paint: &mut Option<Pain
                     .changed();
             });
         }
-        Some(Paint::Source { source }) => match source {
+        Paint::Source { source } => match source {
             MediaSource::Generator { generator } => {
                 changed |= generator_editor(ui, id, generator);
             }
@@ -208,7 +194,6 @@ pub(crate) fn paint_details(ui: &mut egui::Ui, id: &str, paint: &mut Option<Pain
                 ui.label(egui::RichText::new("Source gardée telle quelle").weak());
             }
         },
-        _ => {}
     }
     changed
 }

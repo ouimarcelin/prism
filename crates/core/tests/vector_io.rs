@@ -33,20 +33,16 @@ fn sample_scene() -> Scene {
             color: [1.0, 1.0, 1.0, 1.0],
         }),
     );
-    item.appearance.add_state(State {
-        name: "Feu".into(),
-        fill: Some(Paint::Source {
+    item.appearance.add_state(State::new(
+        "Feu",
+        Some(Paint::Source {
             source: MediaSource::Generator {
                 generator: Effect::new("plasma"),
             },
         }),
-        stroke: None,
-    });
-    item.appearance.add_state(State {
-        name: "Nuit".into(),
-        fill: None,
-        stroke: None,
-    });
+        None,
+    ));
+    item.appearance.add_state(State::new("Nuit", None, None));
     item.appearance.set_active(1).unwrap();
     scene.macros[2] = Unit::new(0.75);
     scene
@@ -157,4 +153,27 @@ fn scene_media_paths_are_stored_relative_to_the_project() {
         Project::from_json(&json, Some(dir.path())).unwrap(),
         project
     );
+}
+
+#[test]
+fn a_state_written_with_one_fill_and_stroke_reads_as_stacks_and_stacks_round_trip() {
+    use prism_core::vector::Appearance;
+    let old = r#"{"states":[{"name":"A","fill":{"kind":"solid","color":[1,0,0,1]},"stroke":null}],"active":0}"#;
+    let appearance: Appearance = serde_json::from_str(old).unwrap();
+    assert_eq!(appearance.active_state().fills.len(), 1);
+    assert!(appearance.active_state().strokes.is_empty());
+
+    let mut stacked = appearance;
+    let blue = Paint::Solid {
+        color: [0.0, 0.0, 1.0, 1.0],
+    };
+    stacked.active_state_mut().fills.push(blue.clone());
+    stacked.active_state_mut().strokes.push(blue.clone());
+    stacked.active_state_mut().strokes.push(blue);
+    let text = serde_json::to_string(&stacked).unwrap();
+    assert!(!text.contains("\"fill\":"), "only the stacks are written");
+    let back: Appearance = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, stacked);
+    assert_eq!(back.active_state().fills.len(), 2);
+    assert_eq!(back.active_state().strokes.len(), 2);
 }

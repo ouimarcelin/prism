@@ -200,8 +200,8 @@ impl Scene {
                 *file = f(file);
             }
         }
-        fn paint(p: &mut Option<Paint>, f: &dyn Fn(&Path) -> PathBuf) {
-            if let Some(Paint::Source { source }) = p {
+        fn paint(p: &mut Paint, f: &dyn Fn(&Path) -> PathBuf) {
+            if let Paint::Source { source } = p {
                 if let Some(path) = source.path_mut() {
                     *path = f(path);
                 }
@@ -216,8 +216,9 @@ impl Scene {
         fn walk(items: &mut [Item], f: &dyn Fn(&Path) -> PathBuf) {
             for item in items {
                 for state in item.appearance.states_mut() {
-                    paint(&mut state.fill, f);
-                    paint(&mut state.stroke, f);
+                    for p in state.paints_mut() {
+                        paint(p, f);
+                    }
                 }
                 item.effects.iter_mut().for_each(|e| effect(e, f));
                 if let ItemKind::Group { children, .. } = &mut item.kind {

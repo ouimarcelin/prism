@@ -88,15 +88,216 @@ impl Default for StrokeStyle {
     }
 }
 
-/// One look of a shape: what fills it and what draws its outline.
+/// One look of a shape: what fills it and what draws its outline. Both are
+/// stacks, from back to front: every fill is drawn, then every outline.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StateRepr")]
 pub struct State {
     /// Name shown in the interface.
     pub name: String,
-    /// Fill; `None` leaves the inside empty.
-    pub fill: Option<Paint>,
-    /// Outline paint; `None` draws no outline.
-    pub stroke: Option<Paint>,
+    /// Fills, from back to front; empty leaves the inside empty.
+    pub fills: Vec<Paint>,
+    /// Outline paints, from back to front; empty draws no outline.
+    pub strokes: Vec<Paint>,
+    /// Positions in `fills` that are switched off: kept, not drawn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_fills: Vec<usize>,
+    /// Positions in `strokes` that are switched off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_strokes: Vec<usize>,
+}
+
+/// A state as written in a project: older files hold a single `fill` and
+/// `stroke`, newer ones the stacks.
+#[derive(Deserialize)]
+struct StateRepr {
+    name: String,
+    #[serde(default)]
+    fills: Vec<Paint>,
+    #[serde(default)]
+    strokes: Vec<Paint>,
+    #[serde(default)]
+    fill: Option<Paint>,
+    #[serde(default)]
+    stroke: Option<Paint>,
+    #[serde(default)]
+    hidden_fills: Vec<usize>,
+    #[serde(default)]
+    hidden_strokes: Vec<usize>,
+}
+
+impl From<StateRepr> for State {
+    fn from(repr: StateRepr) -> Self {
+        let mut fills = repr.fills;
+        let mut strokes = repr.strokes;
+        // An older file: its single paint is the whole stack.
+        fills.extend(repr.fill);
+        strokes.extend(repr.stroke);
+        Self {
+            hidden_fills: repr
+                .hidden_fills
+                .into_iter()
+                .filter(|i| *i < fills.len())
+                .collect(),
+            hidden_strokes: repr
+                .hidden_strokes
+                .into_iter()
+                .filter(|i| *i < strokes.len())
+                .collect(),
+            name: repr.name,
+            fills,
+            strokes,
+        }
+    }
+}
+
+/// Which stack of a state: fills or outlines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stack {
+    /// The fills.
+    Fills,
+    /// The outline paints.
+    Strokes,
+}
+
+impl State {
+    /// A state with at most one fill and one outline.
+    pub fn new(name: impl Into<String>, fill: Option<Paint>, stroke: Option<Paint>) -> Self {
+        Self {
+            name: name.into(),
+            fills: fill.into_iter().collect(),
+            strokes: stroke.into_iter().collect(),
+            hidden_fills: Vec::new(),
+            hidden_strokes: Vec::new(),
+        }
+    }
+
+    fn parts(&mut self, stack: Stack) -> (&mut Vec<Paint>, &mut Vec<usize>) {
+        match stack {
+            Stack::Fills => (&mut self.fills, &mut self.hidden_fills),
+            Stack::Strokes => (&mut self.strokes, &mut self.hidden_strokes),
+        }
+    }
+
+    /// Whether paint `index` of `stack` is switched off.
+    pub fn is_hidden(&self, stack: Stack, index: usize) -> bool {
+        match stack {
+            Stack::Fills => self.hidden_fills.contains(&index),
+            Stack::Strokes => self.hidden_strokes.contains(&index),
+        }
+    }
+
+    /// Switches paint `index` of `stack` off or on.
+    pub fn set_hidden(&mut self, stack: Stack, index: usize, hidden: bool) {
+        let (list, off) = self.parts(stack);
+        if index >= list.len() {
+            return;
+        }
+        off.retain(|i| *i != index);
+        if hidden {
+            off.push(index);
+            off.sort_unstable();
+        }
+    }
+
+    /// The paints of `stack` that are drawn, back to front.
+    pub fn visible(&self, stack: Stack) -> impl Iterator<Item = &Paint> {
+        let (list, off) = match stack {
+            Stack::Fills => (&self.fills, &self.hidden_fills),
+            Stack::Strokes => (&self.strokes, &self.hidden_strokes),
+        };
+        list.iter()
+            .enumerate()
+            .filter(|(index, _)| !off.contains(index))
+            .map(|(_, paint)| paint)
+    }
+
+    /// The paints of `stack`, drawn or not, from back to front.
+    pub fn stack(&self, stack: Stack) -> &[Paint] {
+        match stack {
+            Stack::Fills => &self.fills,
+            Stack::Strokes => &self.strokes,
+        }
+    }
+
+    /// Paint `index` of `stack`, for editing.
+    pub fn paint_mut(&mut self, stack: Stack, index: usize) -> Option<&mut Paint> {
+        self.parts(stack).0.get_mut(index)
+    }
+
+    /// Puts `paint` in front of `stack`.
+    pub fn add_paint(&mut self, stack: Stack, paint: Paint) {
+        self.parts(stack).0.push(paint);
+    }
+
+    /// Removes paint `index` of `stack`.
+    pub fn remove_paint(&mut self, stack: Stack, index: usize) {
+        let (list, off) = self.parts(stack);
+        if index >= list.len() {
+            return;
+        }
+        list.remove(index);
+        off.retain(|i| *i != index);
+        for i in off.iter_mut() {
+            if *i > index {
+                *i -= 1;
+            }
+        }
+    }
+
+    /// Moves paint `from` of `stack` to position `to` (0 is the back),
+    /// the others making room; whether it is switched off follows it.
+    pub fn move_paint(&mut self, stack: Stack, from: usize, to: usize) {
+        let (list, off) = self.parts(stack);
+        let last = list.len().saturating_sub(1);
+        if from > last || list.is_empty() {
+            return;
+        }
+        let to = to.min(last);
+        let mut hidden: Vec<bool> = (0..list.len()).map(|i| off.contains(&i)).collect();
+        let paint = list.remove(from);
+        let flag = hidden.remove(from);
+        list.insert(to, paint);
+        hidden.insert(to, flag);
+        *off = hidden
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| **h)
+            .map(|(i, _)| i)
+            .collect();
+    }
+
+    /// The front-most fill drawn: the one that shows when it is opaque.
+    pub fn fill(&self) -> Option<&Paint> {
+        self.visible(Stack::Fills).last()
+    }
+
+    /// The front-most outline paint drawn.
+    pub fn stroke(&self) -> Option<&Paint> {
+        self.visible(Stack::Strokes).last()
+    }
+
+    /// Makes `fill` the only fill (none when `None`).
+    pub fn set_fill(&mut self, fill: Option<Paint>) {
+        self.fills = fill.into_iter().collect();
+        self.hidden_fills.clear();
+    }
+
+    /// Makes `stroke` the only outline paint (none when `None`).
+    pub fn set_stroke(&mut self, stroke: Option<Paint>) {
+        self.strokes = stroke.into_iter().collect();
+        self.hidden_strokes.clear();
+    }
+
+    /// Every paint of the state, drawn or not, fills then outlines.
+    pub fn paints(&self) -> impl Iterator<Item = &Paint> {
+        self.fills.iter().chain(&self.strokes)
+    }
+
+    /// Every paint of the state, for editing.
+    pub fn paints_mut(&mut self) -> impl Iterator<Item = &mut Paint> {
+        self.fills.iter_mut().chain(&mut self.strokes)
+    }
 }
 
 /// The looks of a shape and which one shows. Never empty; the active index
@@ -151,11 +352,7 @@ impl TryFrom<AppearanceRepr> for Appearance {
         let style = &repr.stroke_style;
         let finite = style.width.is_finite()
             && style.dash.iter().all(|d| d.is_finite())
-            && repr
-                .states
-                .iter()
-                .flat_map(|s| s.fill.iter().chain(s.stroke.iter()))
-                .all(paint_finite);
+            && repr.states.iter().flat_map(State::paints).all(paint_finite);
         if !finite {
             return Err(VectorError::NotFinite);
         }
@@ -171,11 +368,7 @@ impl Appearance {
     /// An appearance with one state, named "État 1", active.
     pub fn new(fill: Option<Paint>, stroke: Option<Paint>) -> Self {
         Self {
-            states: vec![State {
-                name: "État 1".to_owned(),
-                fill,
-                stroke,
-            }],
+            states: vec![State::new("État 1", fill, stroke)],
             active: 0,
             stroke_style: StrokeStyle::default(),
         }
@@ -260,13 +453,13 @@ mod tests {
     use crate::clip::MediaSource;
 
     fn named(name: &str) -> State {
-        State {
-            name: name.into(),
-            fill: Some(Paint::Solid {
+        State::new(
+            name,
+            Some(Paint::Solid {
                 color: [1.0, 0.0, 0.0, 1.0],
             }),
-            stroke: None,
-        }
+            None,
+        )
     }
 
     fn three() -> Appearance {
@@ -277,12 +470,42 @@ mod tests {
     }
 
     #[test]
+    fn paints_move_hide_and_go_with_their_flags() {
+        let red = Paint::Solid {
+            color: [1.0, 0.0, 0.0, 1.0],
+        };
+        let green = Paint::Solid {
+            color: [0.0, 1.0, 0.0, 1.0],
+        };
+        let blue = Paint::Solid {
+            color: [0.0, 0.0, 1.0, 1.0],
+        };
+        let mut state = State::new("s", None, None);
+        state.fills = vec![red.clone(), green.clone(), blue.clone()];
+        state.set_hidden(Stack::Fills, 1, true);
+        assert_eq!(state.visible(Stack::Fills).count(), 2);
+        // The hidden green goes to the front: the flag follows it.
+        state.move_paint(Stack::Fills, 1, 2);
+        assert_eq!(state.fills, vec![red.clone(), blue.clone(), green]);
+        assert!(state.is_hidden(Stack::Fills, 2) && !state.is_hidden(Stack::Fills, 1));
+        assert_eq!(state.fill(), Some(&blue), "the front-most drawn one");
+        state.remove_paint(Stack::Fills, 0);
+        assert!(
+            state.is_hidden(Stack::Fills, 1),
+            "flags shift with the list"
+        );
+        assert_eq!(state.fills.len(), 2);
+        state.set_hidden(Stack::Fills, 9, true);
+        assert_eq!(state.hidden_fills, vec![1]);
+    }
+
+    #[test]
     fn new_appearance_has_one_state_and_it_is_active() {
         let a = Appearance::new(Some(Paint::Solid { color: [0.0; 4] }), None);
         assert_eq!((a.states().len(), a.active()), (1, 0));
         assert_eq!(
-            a.active_state().fill,
-            Some(Paint::Solid { color: [0.0; 4] })
+            a.active_state().fill(),
+            Some(&Paint::Solid { color: [0.0; 4] })
         );
     }
 

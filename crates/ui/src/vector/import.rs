@@ -117,8 +117,8 @@ mod tests {
         assert_eq!(scene.items().len(), 2);
         assert_eq!(scene.items()[0].name, "boucle");
         let state = scene.items()[0].appearance.active_state();
-        assert!(matches!(state.fill, Some(Paint::Source { .. })));
-        assert!(state.stroke.is_none());
+        assert!(matches!(state.fill(), Some(Paint::Source { .. })));
+        assert!(state.stroke().is_none());
         assert_eq!(scene.sources().len(), 2, "both play");
     }
 

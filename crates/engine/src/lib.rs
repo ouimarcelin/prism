@@ -17,6 +17,7 @@ mod lighting;
 mod live;
 mod patch;
 mod playhead;
+mod previews;
 mod priority;
 mod random;
 mod status;
@@ -25,4 +26,5 @@ mod worker;
 
 pub use engine::{Command, Engine, EngineState, Output, OutputImages, ProgramOutput};
 pub use live::{cameras, ndi_sources, ndi_status, spout_senders, syphon_servers};
+pub use previews::{GeneratorPreview, PREVIEW_SIZE, generator_previews};
 pub use status::{EngineStatus, FrameSteps, Hitch};

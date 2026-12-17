@@ -261,7 +261,8 @@ fn a_macro_of_the_scene_drives_a_linked_setting_of_a_generator_fill() {
         .unwrap()
         .appearance
         .active_state_mut()
-        .fill
+        .fills
+        .last_mut()
     {
         source
             .generator_mut()
@@ -288,13 +289,13 @@ fn switching_state_fades_from_the_old_one_over_the_transition_time() {
     let mut scene = scene();
     scene.transition_ms = 300;
     let id = scene.items()[0].id;
-    let blue = prism_core::vector::State {
-        name: "bleu".into(),
-        fill: Some(Paint::Solid {
+    let blue = prism_core::vector::State::new(
+        "bleu",
+        Some(Paint::Solid {
             color: [0.0, 0.0, 1.0, 1.0],
         }),
-        stroke: None,
-    };
+        None,
+    );
     scene.find_mut(id).unwrap().appearance.add_state(blue);
     state.set_scenes(vec![scene.clone()]);
     state.show_scene(Some(0));
