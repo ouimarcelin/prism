@@ -1,9 +1,10 @@
-//! The path tools: pen, add, delete and convert anchor.
+//! The pen: one tool for drawing, continuing, adding and deleting points
+//! and converting them. What a click does depends on what is under it.
 
 use prism_core::vector::{Anchor, ItemId, ItemKind, Pos, Scene, remove_anchor, split_segment};
 
 use super::{Editor, Gesture, Mods, Snapshot, constrain_angle, dist, shapes_under, snapshot_of};
-use crate::vector::hit::{hit_anchor, hit_handle, hit_segment, hit_shape};
+use crate::vector::hit::{hit_anchor, hit_handle, hit_segment};
 
 /// The open path being drawn: the anchors so far and the item that shows
 /// them once there are two.
@@ -11,6 +12,30 @@ use crate::vector::hit::{hit_anchor, hit_handle, hit_segment, hit_shape};
 pub(super) struct PenPath {
     pub(super) item: Option<ItemId>,
     pub(super) anchors: Vec<Anchor>,
+}
+
+/// What a click of the pen does where it lands.
+enum PenTarget {
+    /// Alt on a point or a handle: corner or smooth.
+    Convert,
+    /// An end of the selected open path: go on drawing from it.
+    Continue { id: ItemId, from_start: bool },
+    /// A point of a selected shape: remove it.
+    Delete { id: ItemId, index: usize },
+    /// A segment of a selected shape: add a point.
+    Add { id: ItemId, segment: usize, t: f32 },
+    /// Anywhere else: start a new path.
+    New,
+}
+
+/// What the pen would do under the pointer, as the cursor tells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PenHint {
+    New,
+    Continue,
+    Add,
+    Delete,
+    Convert,
 }
 
 /// Turns the end of an open path around, so that drawing goes on from its
@@ -60,59 +85,125 @@ impl Editor {
         }
     }
 
+    /// What a click of the pen at `at` would do, for the cursor and for
+    /// [`Editor::pen_press`]. Only the selected shapes can be edited: the
+    /// pen over anything else starts a new path.
+    fn pen_target(&self, scene: &Scene, at: Pos, alt: bool) -> PenTarget {
+        let tolerance = self.tolerance();
+        let mut shapes = Vec::new();
+        shapes_under(scene, &self.selection, &mut shapes);
+        shapes.retain(|id| scene.find(*id).is_some_and(|i| i.visible && !i.locked));
+        let on_anchor = hit_anchor(scene, &shapes, at, tolerance);
+        if alt {
+            let on_handle = self.anchors.iter().any(|(id, index)| {
+                scene.find(*id).is_some_and(|item| match &item.kind {
+                    ItemKind::Shape { anchors, .. } => anchors
+                        .get(*index)
+                        .is_some_and(|a| hit_handle(a, at, tolerance).is_some()),
+                    ItemKind::Group { .. } => false,
+                })
+            });
+            if on_anchor.is_some() || on_handle {
+                return PenTarget::Convert;
+            }
+        }
+        // The ends of a selected open path: drawing goes on from there.
+        for id in shapes.iter().rev() {
+            let Some(item) = scene.find(*id) else {
+                continue;
+            };
+            let ItemKind::Shape {
+                anchors,
+                closed: false,
+            } = &item.kind
+            else {
+                continue;
+            };
+            let (Some(first), Some(last)) = (anchors.first(), anchors.last()) else {
+                continue;
+            };
+            if dist(last.position, at) <= tolerance {
+                return PenTarget::Continue {
+                    id: *id,
+                    from_start: false,
+                };
+            }
+            if dist(first.position, at) <= tolerance {
+                return PenTarget::Continue {
+                    id: *id,
+                    from_start: true,
+                };
+            }
+        }
+        if let Some((id, index)) = on_anchor {
+            return PenTarget::Delete { id, index };
+        }
+        for id in shapes.iter().rev() {
+            if let Some((segment, t)) = hit_segment(scene, *id, at, tolerance) {
+                return PenTarget::Add {
+                    id: *id,
+                    segment,
+                    t,
+                };
+            }
+        }
+        PenTarget::New
+    }
+
+    /// What the pen would do at `at`, for the cursor; `None` while a path
+    /// is being drawn, when a click only adds a point to it.
+    pub(crate) fn pen_hint(&self, scene: &Scene, at: Pos, alt: bool) -> Option<PenHint> {
+        if self.pen.is_some() {
+            return None;
+        }
+        Some(match self.pen_target(scene, at, alt) {
+            PenTarget::Convert => PenHint::Convert,
+            PenTarget::Continue { .. } => PenHint::Continue,
+            PenTarget::Delete { .. } => PenHint::Delete,
+            PenTarget::Add { .. } => PenHint::Add,
+            PenTarget::New => PenHint::New,
+        })
+    }
+
     /// The pointer goes down with the pen.
     pub(super) fn pen_press(&mut self, scene: &mut Scene, at: Pos, mods: Mods) {
-        let tolerance = self.tolerance();
-        // Alt on a point of a selected shape: convert it, like the
-        // convert tool.
-        if mods.alt && self.pen.is_none() {
-            let mut shapes = Vec::new();
-            shapes_under(scene, &self.selection, &mut shapes);
-            if hit_anchor(scene, &shapes, at, tolerance).is_some() {
-                self.convert_press(scene, at);
-                return;
-            }
-        }
         if self.pen.is_none() {
-            // Going on from the end of the selected open path.
-            let mut shapes = Vec::new();
-            shapes_under(scene, &self.selection, &mut shapes);
-            for id in shapes.into_iter().rev() {
-                let Some(item) = scene.find(id) else { continue };
-                let ItemKind::Shape {
-                    anchors,
-                    closed: false,
-                } = &item.kind
-                else {
-                    continue;
-                };
-                let (Some(first), Some(last)) = (anchors.first(), anchors.last()) else {
-                    continue;
-                };
-                if dist(last.position, at) <= tolerance {
-                    self.pen = Some(PenPath {
-                        item: Some(id),
-                        anchors: anchors.clone(),
-                    });
-                    return;
+            match self.pen_target(scene, at, mods.alt) {
+                PenTarget::Convert => {
+                    self.convert_press(scene, at);
                 }
-                if dist(first.position, at) <= tolerance {
+                PenTarget::Continue { id, from_start } => {
+                    let Some(item) = scene.find(id) else { return };
+                    let ItemKind::Shape { anchors, .. } = &item.kind else {
+                        return;
+                    };
+                    if from_start {
+                        self.pen = Some(PenPath {
+                            item: Some(id),
+                            anchors: reversed(anchors),
+                        });
+                        self.pen_sync(scene, false);
+                    } else {
+                        self.pen = Some(PenPath {
+                            item: Some(id),
+                            anchors: anchors.clone(),
+                        });
+                    }
+                }
+                PenTarget::Delete { id, index } => self.delete_anchor(scene, id, index),
+                PenTarget::Add { id, segment, t } => self.add_anchor(scene, id, segment, t, at),
+                PenTarget::New => {
+                    self.clear_selection();
                     self.pen = Some(PenPath {
-                        item: Some(id),
-                        anchors: reversed(anchors),
+                        item: None,
+                        anchors: vec![Anchor::corner(at)],
                     });
-                    self.pen_sync(scene, false);
-                    return;
+                    self.gesture = Some(Gesture::Pen { closing: false });
                 }
             }
-            self.clear_selection();
-            self.pen = Some(PenPath {
-                item: None,
-                anchors: vec![Anchor::corner(at)],
-            });
-            self.gesture = Some(Gesture::Pen { closing: false });
             return;
         }
+        let tolerance = self.tolerance();
         let Some(pen) = &mut self.pen else { return };
         // Closing: the first anchor of a path of three or more.
         if pen.anchors.len() >= 3
@@ -196,40 +287,27 @@ impl Editor {
         true
     }
 
-    /// The pointer goes down with the add-anchor tool: a new point on the
-    /// segment under it, which can be dragged at once.
-    pub(super) fn add_anchor_press(&mut self, scene: &mut Scene, at: Pos) {
-        let tolerance = self.tolerance();
-        let Some(id) = hit_shape(scene, at, tolerance) else {
+    /// A new point on segment `segment` of `id`, at `t` along it, which
+    /// can be dragged at once.
+    fn add_anchor(&mut self, scene: &mut Scene, id: ItemId, segment: usize, t: f32, at: Pos) {
+        let Some((points, closed)) = scene.shape_mut(id) else {
             return;
         };
-        let Some((segment, t)) = hit_segment(scene, id, at, tolerance) else {
-            return;
-        };
-        if let Some((points, closed)) = scene.shape_mut(id) {
-            let closed = *closed;
-            let index = split_segment(points, closed, segment, t);
-            self.selection = vec![id];
-            self.anchors.clear();
-            self.anchors.insert((id, index));
-            let snapshot: Snapshot = snapshot_of(scene, &[id]);
-            self.gesture = Some(Gesture::Anchors {
-                start: at,
-                snapshot,
-                moved: self.anchors.clone(),
-            });
-        }
+        let closed = *closed;
+        let index = split_segment(points, closed, segment, t);
+        self.selection = vec![id];
+        self.anchors.clear();
+        self.anchors.insert((id, index));
+        let snapshot: Snapshot = snapshot_of(scene, &[id]);
+        self.gesture = Some(Gesture::Anchors {
+            start: at,
+            snapshot,
+            moved: self.anchors.clone(),
+        });
     }
 
-    /// The pointer goes down with the delete-anchor tool.
-    pub(super) fn delete_anchor_press(&mut self, scene: &mut Scene, at: Pos) {
-        let tolerance = self.tolerance();
-        let mut all = Vec::new();
-        let top: Vec<ItemId> = scene.items().iter().map(|i| i.id).collect();
-        shapes_under(scene, &top, &mut all);
-        let Some((id, index)) = hit_anchor(scene, &all, at, tolerance) else {
-            return;
-        };
+    /// Removes anchor `index` of `id`, unless too few would be left.
+    fn delete_anchor(&mut self, scene: &mut Scene, id: ItemId, index: usize) {
         if let Some((points, closed)) = scene.shape_mut(id) {
             let closed = *closed;
             if remove_anchor(points, closed, index) {

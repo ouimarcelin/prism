@@ -38,7 +38,7 @@ impl ControlPanel {
         let index = self.scene_index;
 
         egui::Panel::left("toolbox")
-            .frame(theme::side_frame(&style))
+            .frame(theme::side_frame(&style).inner_margin(egui::Margin::symmetric(6, 8)))
             .resizable(false)
             .exact_size(48.0)
             .show(ui, |ui| super::workspace::toolbox(ui, &mut self.workspace));

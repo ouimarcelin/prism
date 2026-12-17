@@ -44,6 +44,21 @@ fn gesture(editor: &mut Editor, scene: &mut Scene, from: Pos, to: Pos, mods: Mod
     editor.release(scene, to, mods);
 }
 
+/// Like [`gesture`], with Alt held only for the press, as the pen needs it
+/// to convert a point.
+fn alt_gesture(editor: &mut Editor, scene: &mut Scene, from: Pos, to: Pos) {
+    editor.press(scene, from, ALT);
+    for step in 1..=4 {
+        let t = step as f32 / 4.0;
+        editor.drag(
+            scene,
+            p(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t),
+            NONE,
+        );
+    }
+    editor.release(scene, to, NONE);
+}
+
 fn click(editor: &mut Editor, scene: &mut Scene, at: Pos, mods: Mods) {
     editor.press(scene, at, mods);
     editor.release(scene, at, mods);
@@ -733,9 +748,10 @@ fn alt_click_on_a_point_with_the_pen_converts_it() {
 }
 
 #[test]
-fn the_add_tool_splits_a_segment_without_changing_the_curve() {
+fn the_pen_adds_a_point_on_a_segment_of_the_selected_shape() {
     let (mut scene, id) = with_square();
-    let mut e = editor(Tool::AddAnchor);
+    let mut e = editor(Tool::Pen);
+    e.selection = vec![id];
     click(&mut e, &mut scene, p(50.0, 0.0), NONE);
     let anchors = anchors_of(&scene, id);
     assert_eq!(anchors.len(), 5);
@@ -753,9 +769,65 @@ fn the_add_tool_splits_a_segment_without_changing_the_curve() {
 }
 
 #[test]
-fn the_delete_tool_removes_a_point_but_keeps_a_valid_shape() {
+fn the_pen_over_a_shape_that_is_not_selected_starts_a_new_path() {
     let (mut scene, id) = with_square();
-    let mut e = editor(Tool::DeleteAnchor);
+    let mut e = editor(Tool::Pen);
+    click(&mut e, &mut scene, p(50.0, 0.0), NONE);
+    click(&mut e, &mut scene, p(80.0, -40.0), NONE);
+    assert_eq!(anchors_of(&scene, id).len(), 4, "the square is untouched");
+    assert_eq!(scene.items().len(), 2, "a path of its own");
+}
+
+#[test]
+fn the_pen_tells_what_a_click_would_do() {
+    use super::editor::PenHint;
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Pen);
+    assert_eq!(e.pen_hint(&scene, p(50.0, 0.0), false), Some(PenHint::New));
+    e.selection = vec![id];
+    assert_eq!(e.pen_hint(&scene, p(50.0, 0.0), false), Some(PenHint::Add));
+    assert_eq!(
+        e.pen_hint(&scene, p(100.0, 100.0), false),
+        Some(PenHint::Delete)
+    );
+    assert_eq!(
+        e.pen_hint(&scene, p(100.0, 100.0), true),
+        Some(PenHint::Convert)
+    );
+    assert_eq!(e.pen_hint(&scene, p(50.0, 50.0), false), Some(PenHint::New));
+    // Drawing: a click only adds a point.
+    e.selection.clear();
+    click(&mut e, &mut scene, p(300.0, 300.0), NONE);
+    assert_eq!(e.pen_hint(&scene, p(50.0, 0.0), false), None);
+}
+
+#[test]
+fn the_pen_goes_on_from_the_end_of_a_selected_open_path_and_does_not_delete_it() {
+    let mut scene = Scene::new("t");
+    let mut e = editor(Tool::Pen);
+    click(&mut e, &mut scene, p(0.0, 0.0), NONE);
+    click(&mut e, &mut scene, p(100.0, 0.0), NONE);
+    click(&mut e, &mut scene, p(100.0, 100.0), NONE);
+    let id = first(&scene);
+    e.finish_pen();
+    e.selection = vec![id];
+    assert_eq!(
+        e.pen_hint(&scene, p(100.0, 100.0), false),
+        Some(super::editor::PenHint::Continue)
+    );
+    assert_eq!(
+        e.pen_hint(&scene, p(100.0, 0.0), false),
+        Some(super::editor::PenHint::Delete)
+    );
+    click(&mut e, &mut scene, p(100.0, 0.0), NONE);
+    assert_eq!(anchors_of(&scene, id).len(), 2, "the middle point went");
+}
+
+#[test]
+fn the_pen_removes_a_point_but_keeps_a_valid_shape() {
+    let (mut scene, id) = with_square();
+    let mut e = editor(Tool::Pen);
+    e.selection = vec![id];
     click(&mut e, &mut scene, p(100.0, 100.0), NONE);
     assert_eq!(anchors_of(&scene, id).len(), 3);
     click(&mut e, &mut scene, p(100.0, 0.0), NONE);
@@ -767,22 +839,23 @@ fn the_delete_tool_removes_a_point_but_keeps_a_valid_shape() {
 }
 
 #[test]
-fn the_convert_tool_pulls_handles_out_and_takes_them_back_on_a_click() {
+fn alt_pen_pulls_handles_out_and_takes_them_back_on_a_click() {
     let (mut scene, id) = with_square();
-    let mut e = editor(Tool::ConvertAnchor);
-    gesture(&mut e, &mut scene, p(100.0, 100.0), p(140.0, 100.0), NONE);
+    let mut e = editor(Tool::Pen);
+    e.selection = vec![id];
+    alt_gesture(&mut e, &mut scene, p(100.0, 100.0), p(140.0, 100.0));
     let a = anchors_of(&scene, id)[2];
     assert!(a.smooth);
     assert_eq!(a.handle_out, p(140.0, 100.0));
     assert_eq!(a.handle_in, p(60.0, 100.0));
-    click(&mut e, &mut scene, p(100.0, 100.0), NONE);
+    click(&mut e, &mut scene, p(100.0, 100.0), ALT);
     let a = anchors_of(&scene, id)[2];
     assert!(!a.smooth);
     assert_eq!(a.handle_out, a.position);
 }
 
 #[test]
-fn the_convert_tool_breaks_one_handle_apart() {
+fn alt_pen_breaks_one_handle_apart() {
     let mut scene = Scene::new("t");
     let id = scene
         .add_shape(
@@ -792,16 +865,17 @@ fn the_convert_tool_breaks_one_handle_apart() {
             true,
         )
         .unwrap();
-    let mut e = editor(Tool::ConvertAnchor);
-    click(&mut e, &mut scene, p(100.0, 50.0), NONE);
-    e.press(&mut scene, p(100.0, 50.0), NONE);
-    e.release(&mut scene, p(100.0, 50.0), NONE);
+    let mut e = editor(Tool::Pen);
+    e.selection = vec![id];
+    click(&mut e, &mut scene, p(100.0, 50.0), ALT);
+    e.press(&mut scene, p(100.0, 50.0), ALT);
+    e.release(&mut scene, p(100.0, 50.0), ALT);
     let before = anchors_of(&scene, id)[0];
     assert_eq!(before.handle_in, before.position, "the click made a corner");
     // Pull handles out, then drag one of them alone.
-    gesture(&mut e, &mut scene, p(100.0, 50.0), p(100.0, 80.0), NONE);
+    alt_gesture(&mut e, &mut scene, p(100.0, 50.0), p(100.0, 80.0));
     let pulled = anchors_of(&scene, id)[0];
-    gesture(&mut e, &mut scene, pulled.handle_out, p(130.0, 90.0), NONE);
+    alt_gesture(&mut e, &mut scene, pulled.handle_out, p(130.0, 90.0));
     let after = anchors_of(&scene, id)[0];
     assert_eq!(after.handle_out, p(130.0, 90.0));
     assert_eq!(

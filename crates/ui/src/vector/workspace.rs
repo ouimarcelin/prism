@@ -5,7 +5,7 @@ use egui::{Color32, CursorIcon, Key, Pos2, Rect, Sense, Stroke, Vec2, pos2};
 use prism_core::Resolution;
 use prism_core::vector::{Bounds, Item, ItemId, ItemKind, Placement, Pos, Scene, flatten};
 
-use super::editor::{EditKey, Editor, Mods};
+use super::editor::{EditKey, Editor, Mods, PenHint};
 use super::tool::Tool;
 
 const ACCENT: Color32 = Color32::from_rgb(52, 140, 255);
@@ -235,80 +235,158 @@ impl Workspace {
     }
 }
 
-/// Groups of the toolbox, split by a thin line.
-const TOOL_GROUPS: [&[Tool]; 4] = [
+/// Groups of the toolbox, split by a thin line: selecting, creating,
+/// moving the view.
+const TOOL_GROUPS: [&[Tool]; 3] = [
     &[Tool::Selection, Tool::Direct],
-    &[
-        Tool::Pen,
-        Tool::AddAnchor,
-        Tool::DeleteAnchor,
-        Tool::ConvertAnchor,
-    ],
-    &[Tool::Rectangle, Tool::Ellipse],
+    &[Tool::Pen, Tool::Rectangle, Tool::Ellipse],
     &[Tool::Hand, Tool::Zoom],
 ];
 
-/// The toolbox: one icon button per tool, in groups.
+/// Side of a tool button, in points.
+const TOOL_BUTTON: f32 = 36.0;
+
+/// The toolbox: one icon button per tool, in groups, and under them the
+/// colours of the next shapes.
 pub(crate) fn toolbox(ui: &mut egui::Ui, workspace: &mut Workspace) {
     let palette = crate::theme::palette(ui);
     ui.spacing_mut().item_spacing = Vec2::splat(crate::theme::SPACE_1);
-    for (index, group) in TOOL_GROUPS.iter().enumerate() {
-        if index > 0 {
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(32.0, 9.0), Sense::hover());
-            ui.painter().hline(
-                rect.x_range().shrink(6.0),
-                rect.center().y,
-                egui::Stroke::new(1.0, palette.border),
+    ui.vertical_centered(|ui| {
+        for (index, group) in TOOL_GROUPS.iter().enumerate() {
+            if index > 0 {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(TOOL_BUTTON, 9.0), Sense::hover());
+                ui.painter().hline(
+                    rect.x_range().shrink(6.0),
+                    rect.center().y,
+                    egui::Stroke::new(1.0, palette.border),
+                );
+            }
+            for tool in *group {
+                tool_button(ui, workspace, *tool);
+            }
+        }
+    });
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+        style_swatches(ui, &mut workspace.editor.style)
+    });
+}
+
+fn tool_button(ui: &mut egui::Ui, workspace: &mut Workspace, tool: Tool) {
+    let palette = crate::theme::palette(ui);
+    let selected = workspace.editor.tool == tool;
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(TOOL_BUTTON), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::RadioButton,
+            ui.is_enabled(),
+            selected,
+            tool.name(),
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let fill = if selected {
+            palette.brand
+        } else if response.is_pointer_button_down_on() {
+            palette.bg_strong
+        } else if response.hovered() {
+            palette.bg_tertiary
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(rect, crate::theme::RADIUS, fill);
+        let color = if selected {
+            egui::Color32::WHITE
+        } else if response.hovered() {
+            palette.text
+        } else {
+            palette.text_secondary
+        };
+        super::icons::paint(
+            ui.painter(),
+            tool,
+            rect.shrink(6.0),
+            color,
+            if selected { palette.brand } else { palette.bg },
+        );
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                crate::theme::RADIUS,
+                egui::Stroke::new(1.5, palette.brand_text),
+                egui::StrokeKind::Outside,
             );
         }
-        for tool in *group {
-            let selected = workspace.editor.tool == *tool;
-            let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::RadioButton,
-                    ui.is_enabled(),
-                    selected,
-                    tool.name(),
-                )
-            });
-            if ui.is_rect_visible(rect) {
-                let fill = if selected {
-                    palette.brand
-                } else if response.is_pointer_button_down_on() {
-                    palette.bg_strong
-                } else if response.hovered() {
-                    palette.bg_tertiary
-                } else {
-                    egui::Color32::TRANSPARENT
-                };
-                ui.painter().rect_filled(rect, crate::theme::RADIUS, fill);
-                let color = if selected || response.hovered() {
-                    palette.text
-                } else {
-                    palette.text_secondary
-                };
-                super::icons::paint(
-                    ui.painter(),
-                    *tool,
-                    rect.shrink(6.0),
-                    color,
-                    if selected { palette.brand } else { palette.bg },
-                );
-                if response.has_focus() {
-                    ui.painter().rect_stroke(
-                        rect,
-                        crate::theme::RADIUS,
-                        egui::Stroke::new(1.5, palette.brand_text),
-                        egui::StrokeKind::Outside,
-                    );
-                }
-            }
-            if response.on_hover_text(tool.name()).clicked() {
-                workspace.editor.tool = *tool;
-            }
-        }
     }
+    let response = response.on_hover_ui(|ui| {
+        ui.set_max_width(220.0);
+        ui.label(egui::RichText::new(tool.name()).family(crate::theme::semibold()));
+        ui.label(egui::RichText::new(tool.hint()).color(palette.text_secondary));
+    });
+    if response.clicked() {
+        workspace.editor.finish_pen();
+        workspace.editor.tool = tool;
+    }
+}
+
+/// Fill and outline of the next shapes. Click to pick a colour, right-click
+/// for none.
+fn style_swatches(ui: &mut egui::Ui, style: &mut super::editor::Style) {
+    ui.spacing_mut().item_spacing.y = crate::theme::SPACE_1;
+    // Bottom up: the outline first, so that the fill ends above it.
+    swatch_button(ui, "Contour des prochaines formes", &mut style.stroke);
+    swatch_button(ui, "Fond des prochaines formes", &mut style.fill);
+}
+
+fn swatch_button(ui: &mut egui::Ui, tip: &str, paint: &mut Option<[f32; 4]>) {
+    let palette = crate::theme::palette(ui);
+    let size = Vec2::new(28.0, 20.0);
+    let response = match paint {
+        Some(color) => {
+            let [r, g, b, a] = color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+            let mut shown = Color32::from_rgba_unmultiplied(r, g, b, a);
+            let response = ui
+                .scope(|ui| {
+                    ui.spacing_mut().interact_size = size;
+                    egui::color_picker::color_edit_button_srgba(
+                        ui,
+                        &mut shown,
+                        egui::color_picker::Alpha::OnlyBlend,
+                    )
+                })
+                .inner;
+            if response.changed() {
+                *color = shown.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
+            }
+            response
+        }
+        None => {
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            let painter = ui.painter();
+            painter.rect_stroke(
+                rect.shrink(1.0),
+                3.0,
+                egui::Stroke::new(1.0, palette.text_tertiary),
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [
+                    rect.left_bottom() + Vec2::new(3.0, -3.0),
+                    rect.right_top() + Vec2::new(-3.0, 3.0),
+                ],
+                egui::Stroke::new(1.5, palette.danger_text),
+            );
+            if response.clicked() {
+                *paint = Some([1.0, 1.0, 1.0, 1.0]);
+            }
+            response
+        }
+    };
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip.to_owned()));
+    if response.secondary_clicked() {
+        *paint = None;
+    }
+    response.on_hover_text(format!("{tip} · clic droit : aucun"));
 }
 
 fn shapes_of(scene: &Scene, ids: &[ItemId], out: &mut Vec<ItemId>) {
@@ -388,7 +466,8 @@ pub(crate) fn canvas(
         Stroke::new(1.0, Color32::from_gray(90)),
         egui::StrokeKind::Outside,
     );
-    paint_overlay(&painter.with_clip_rect(rect), origin, workspace, scene);
+    let alt = ui.input(|i| i.modifiers.alt);
+    paint_overlay(&painter.with_clip_rect(rect), origin, workspace, scene, alt);
     let palette = crate::theme::palette(ui);
     if scene.items().is_empty() {
         let lines = [
@@ -429,7 +508,15 @@ pub(crate) fn canvas(
     );
 
     if response.hovered() {
+        let pen_edit = workspace.hover.is_some_and(|at| {
+            workspace.editor.tool == Tool::Pen
+                && workspace
+                    .editor
+                    .pen_hint(scene, at, ui.input(|i| i.modifiers.alt))
+                    .is_some_and(|hint| hint != PenHint::New)
+        });
         ui.ctx().set_cursor_icon(match workspace.editor.tool {
+            Tool::Pen if pen_edit => CursorIcon::PointingHand,
             Tool::Hand => CursorIcon::Grab,
             Tool::Zoom => CursorIcon::ZoomIn,
             Tool::Selection | Tool::Direct => CursorIcon::Default,
@@ -439,7 +526,13 @@ pub(crate) fn canvas(
     rect
 }
 
-fn paint_overlay(painter: &egui::Painter, origin: Pos2, workspace: &Workspace, scene: &Scene) {
+fn paint_overlay(
+    painter: &egui::Painter,
+    origin: Pos2,
+    workspace: &Workspace,
+    scene: &Scene,
+    alt: bool,
+) {
     let editor = &workspace.editor;
     let view = editor.view;
     let screen = |p: Pos| view.to_screen(origin, p);
@@ -462,10 +555,7 @@ fn paint_overlay(painter: &egui::Painter, origin: Pos2, workspace: &Workspace, s
     }
 
     let tool = editor.tool;
-    if matches!(
-        tool,
-        Tool::Direct | Tool::Pen | Tool::AddAnchor | Tool::DeleteAnchor | Tool::ConvertAnchor
-    ) {
+    if matches!(tool, Tool::Direct | Tool::Pen) {
         for id in &shapes {
             let Some(item) = scene.find(*id) else {
                 continue;
@@ -515,6 +605,12 @@ fn paint_overlay(painter: &egui::Painter, origin: Pos2, workspace: &Workspace, s
         ));
         painter.circle_filled(screen(last.position), 3.5, ACCENT);
     }
+    if tool == Tool::Pen
+        && let Some(at) = workspace.hover
+        && let Some(hint) = editor.pen_hint(scene, at, alt)
+    {
+        pen_badge(painter, screen(at) + egui::vec2(13.0, 13.0), hint);
+    }
     if let Some((a, b)) = editor.marquee() {
         let rect = Rect::from_two_pos(screen(a), screen(b));
         painter.rect(
@@ -556,4 +652,25 @@ fn paint_bounds(painter: &egui::Painter, origin: Pos2, view: &super::view::View,
             egui::StrokeKind::Middle,
         );
     }
+}
+
+/// A small mark next to the pointer saying what a click of the pen does:
+/// add a point, delete it, convert it, or go on from the end of a path.
+fn pen_badge(painter: &egui::Painter, at: Pos2, hint: PenHint) {
+    let (fill, glyph) = match hint {
+        PenHint::New => return,
+        PenHint::Add => (ACCENT, "+"),
+        PenHint::Delete => (Color32::from_rgb(222, 74, 74), "−"),
+        PenHint::Convert => (Color32::from_rgb(120, 120, 128), "^"),
+        PenHint::Continue => (ACCENT, "…"),
+    };
+    painter.circle_filled(at, 7.5, fill);
+    painter.circle_stroke(at, 7.5, Stroke::new(1.0, Color32::WHITE));
+    painter.text(
+        at,
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        egui::FontId::proportional(12.0),
+        Color32::WHITE,
+    );
 }

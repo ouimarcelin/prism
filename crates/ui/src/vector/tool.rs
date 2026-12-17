@@ -11,12 +11,6 @@ pub(crate) enum Tool {
     Direct,
     /// Draws paths point by point.
     Pen,
-    /// Adds an anchor point on a segment.
-    AddAnchor,
-    /// Removes an anchor point.
-    DeleteAnchor,
-    /// Turns a corner point into a smooth one and back.
-    ConvertAnchor,
     /// Draws rectangles.
     Rectangle,
     /// Draws ellipses.
@@ -30,13 +24,10 @@ pub(crate) enum Tool {
 impl Tool {
     /// Every tool, in the order of the toolbox.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Selection,
         Self::Direct,
         Self::Pen,
-        Self::AddAnchor,
-        Self::DeleteAnchor,
-        Self::ConvertAnchor,
         Self::Rectangle,
         Self::Ellipse,
         Self::Hand,
@@ -44,7 +35,7 @@ impl Tool {
     ];
 
     /// The tool a key picks, `shift` being held or not.
-    pub(crate) fn from_key(key: Key, shift: bool) -> Option<Self> {
+    pub(crate) fn from_key(key: Key, _shift: bool) -> Option<Self> {
         match key {
             Key::V => Some(Self::Selection),
             Key::A => Some(Self::Direct),
@@ -53,10 +44,22 @@ impl Tool {
             Key::L => Some(Self::Ellipse),
             Key::H => Some(Self::Hand),
             Key::Z => Some(Self::Zoom),
-            Key::Plus | Key::Equals => Some(Self::AddAnchor),
-            Key::Minus => Some(Self::DeleteAnchor),
-            Key::C if shift => Some(Self::ConvertAnchor),
             _ => None,
+        }
+    }
+
+    /// What the tool does, in one line, under its name in the tooltip.
+    pub(crate) fn hint(self) -> &'static str {
+        match self {
+            Self::Selection => "Déplacer, redimensionner, pivoter",
+            Self::Direct => "Déplacer points, segments et poignées",
+            Self::Pen => {
+                "Tracer point par point. Sur un tracé sélectionné : clic sur un segment pour ajouter un point, sur un point pour le supprimer. Alt : convertir"
+            }
+            Self::Rectangle => "Glisser pour dessiner · Maj : carré",
+            Self::Ellipse => "Glisser pour dessiner · Maj : cercle",
+            Self::Hand => "Déplacer la vue",
+            Self::Zoom => "Clic : agrandir · Alt : réduire",
         }
     }
 
@@ -66,9 +69,6 @@ impl Tool {
             Self::Selection => "Sélection (V)",
             Self::Direct => "Sélection directe (A)",
             Self::Pen => "Plume (P)",
-            Self::AddAnchor => "Ajout de point d'ancrage (+)",
-            Self::DeleteAnchor => "Suppression de point d'ancrage (−)",
-            Self::ConvertAnchor => "Conversion de point (Maj+C)",
             Self::Rectangle => "Rectangle (M)",
             Self::Ellipse => "Ellipse (L)",
             Self::Hand => "Main (H, ou Espace)",
@@ -91,9 +91,6 @@ mod tests {
             (Key::L, false, Tool::Ellipse),
             (Key::H, false, Tool::Hand),
             (Key::Z, false, Tool::Zoom),
-            (Key::Plus, false, Tool::AddAnchor),
-            (Key::Minus, false, Tool::DeleteAnchor),
-            (Key::C, true, Tool::ConvertAnchor),
         ];
         for (key, shift, tool) in table {
             assert_eq!(Tool::from_key(key, shift), Some(tool), "{key:?}");
@@ -107,6 +104,13 @@ mod tests {
     }
 
     #[test]
+    fn the_path_edit_keys_of_the_old_tools_pick_nothing_now() {
+        assert_eq!(Tool::from_key(Key::Plus, false), None);
+        assert_eq!(Tool::from_key(Key::Minus, false), None);
+        assert_eq!(Tool::from_key(Key::C, true), None);
+    }
+
+    #[test]
     fn plain_c_and_other_keys_pick_nothing() {
         assert_eq!(Tool::from_key(Key::C, false), None);
         assert_eq!(Tool::from_key(Key::Q, false), None);
@@ -116,6 +120,7 @@ mod tests {
     fn every_tool_has_a_name() {
         for tool in Tool::ALL {
             assert!(!tool.name().is_empty());
+            assert!(!tool.hint().is_empty());
         }
     }
 }

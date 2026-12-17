@@ -35,8 +35,20 @@ const ARROW: [(f32, f32); 7] = [
     (11.8, 9.6),
 ];
 
-/// The nib of the pen tools.
-const NIB: [(f32, f32); 4] = [(7.0, 14.0), (3.0, 6.5), (7.0, 1.5), (11.0, 6.5)];
+/// The nib of the pen: a kite with a rounded flank, from the icon set
+/// drawn for the toolbox.
+const NIB: [(f32, f32); 6] = [
+    (3.45, 0.0),
+    (8.5, 4.0),
+    (12.85, 9.1),
+    (10.15, 15.9),
+    (3.45, 13.0),
+    (3.15, 6.5),
+];
+/// The square cut out of the nib, tilted with it.
+const NIB_HOLE: [(f32, f32); 4] = [(5.45, 12.1), (6.95, 8.4), (10.75, 9.9), (9.25, 13.7)];
+/// The small square left in the middle of the cut.
+const NIB_DOT: [(f32, f32); 4] = [(6.75, 11.5), (7.55, 9.6), (9.45, 10.4), (8.65, 12.4)];
 
 /// Draws the icon of `tool` inside `rect`, in `color` (`hole` is the colour
 /// of what is behind, for the small holes of some icons).
@@ -59,38 +71,37 @@ pub(crate) fn paint(painter: &Painter, tool: Tool, rect: Rect, color: Color32, h
         Tool::Direct => {
             painter.add(Shape::closed_line(frame.points(&ARROW), line));
         }
-        Tool::Pen => nib(painter, &frame, 0.0, 0.0, 1.0, color, hole),
-        Tool::AddAnchor => {
-            nib(painter, &frame, -1.5, -1.5, 0.85, color, hole);
-            badge_plus(painter, &frame, line, true);
-        }
-        Tool::DeleteAnchor => {
-            nib(painter, &frame, -1.5, -1.5, 0.85, color, hole);
-            badge_plus(painter, &frame, line, false);
-        }
-        Tool::ConvertAnchor => {
-            nib(painter, &frame, -1.5, -1.5, 0.85, color, hole);
-            painter.add(Shape::line(
-                frame.points(&[(10.0, 14.0), (12.5, 11.0), (15.0, 14.0)]),
-                line,
+        Tool::Pen => {
+            painter.add(Shape::convex_polygon(
+                frame.points(&NIB),
+                color,
+                Stroke::NONE,
+            ));
+            painter.add(Shape::convex_polygon(
+                frame.points(&NIB_HOLE),
+                hole,
+                Stroke::NONE,
+            ));
+            painter.add(Shape::convex_polygon(
+                frame.points(&NIB_DOT),
+                color,
+                Stroke::NONE,
             ));
         }
         Tool::Rectangle => {
             painter.rect_stroke(
-                Rect::from_min_max(frame.at(2.5, 4.0), frame.at(13.5, 12.0)),
-                1.0,
-                line,
+                Rect::from_min_max(frame.at(2.0, 2.0), frame.at(14.0, 14.0)),
+                0.0,
+                Stroke::new(2.2 * scale, color),
                 egui::StrokeKind::Inside,
             );
         }
         Tool::Ellipse => {
-            let points: Vec<Pos2> = (0..48)
-                .map(|step| {
-                    let angle = step as f32 / 48.0 * std::f32::consts::TAU;
-                    frame.at(8.0 + 6.0 * angle.cos(), 8.0 + 4.4 * angle.sin())
-                })
-                .collect();
-            painter.add(Shape::closed_line(points, line));
+            painter.circle_stroke(
+                frame.at(8.0, 8.0),
+                5.9 * scale,
+                Stroke::new(2.2 * scale, color),
+            );
         }
         Tool::Hand => {
             for x in [5.5, 7.5, 9.5, 11.5] {
@@ -117,43 +128,6 @@ pub(crate) fn paint(painter: &Painter, tool: Tool, rect: Rect, color: Color32, h
                 Stroke::new(2.0 * scale, color),
             );
         }
-    }
-}
-
-fn nib(painter: &Painter, frame: &Frame, dx: f32, dy: f32, k: f32, color: Color32, hole: Color32) {
-    let moved: Vec<(f32, f32)> = NIB
-        .iter()
-        .map(|(x, y)| (dx + 7.0 + (x - 7.0) * k + 1.0, dy + (y - 7.0) * k + 8.0))
-        .collect();
-    painter.add(Shape::convex_polygon(
-        frame.points(&moved),
-        color,
-        Stroke::NONE,
-    ));
-    painter.circle_filled(
-        frame.at(dx + 8.0, dy + 7.0 + (6.5 - 7.0) * k + 1.0),
-        1.1 * frame.scale,
-        hole,
-    );
-}
-
-fn badge_plus(painter: &Painter, frame: &Frame, line: Stroke, plus: bool) {
-    let center = (12.8, 12.6);
-    painter.line_segment(
-        [
-            frame.at(center.0 - 2.2, center.1),
-            frame.at(center.0 + 2.2, center.1),
-        ],
-        line,
-    );
-    if plus {
-        painter.line_segment(
-            [
-                frame.at(center.0, center.1 - 2.2),
-                frame.at(center.0, center.1 + 2.2),
-            ],
-            line,
-        );
     }
 }
 

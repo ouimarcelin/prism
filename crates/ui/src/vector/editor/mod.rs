@@ -19,6 +19,7 @@ mod pen;
 use super::hit::{hit_anchor, hit_handle, hit_item, hit_segment, hit_shape};
 use super::tool::Tool;
 use super::view::View;
+pub(crate) use pen::PenHint;
 use pen::{convert_drag, retract_handles};
 
 /// Pixels of the screen within which a click reaches a point or a line.
@@ -369,9 +370,6 @@ impl Editor {
             Tool::Rectangle => self.start_create(ShapeKind::Rectangle, at),
             Tool::Ellipse => self.start_create(ShapeKind::Ellipse, at),
             Tool::Pen => self.pen_press(scene, at, mods),
-            Tool::AddAnchor => self.add_anchor_press(scene, at),
-            Tool::DeleteAnchor => self.delete_anchor_press(scene, at),
-            Tool::ConvertAnchor => self.convert_press(scene, at),
             Tool::Hand | Tool::Zoom => {}
         }
     }
