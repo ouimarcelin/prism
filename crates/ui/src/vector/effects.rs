@@ -10,38 +10,7 @@ use crate::learn::Learn;
 use crate::plugins::PluginShelf;
 use crate::theme;
 
-use super::icons::{Glyph, draw_glyph, icon_button};
-
-/// The eye of an effect: lit when the effect runs, faint when it is paused.
-fn bypass_toggle(ui: &mut egui::Ui, running: bool, tip: &str) -> egui::Response {
-    let palette = theme::palette(ui);
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(theme::CONTROL_HEIGHT, theme::CONTROL_HEIGHT),
-        egui::Sense::click(),
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, running, tip.to_owned())
-    });
-    if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, theme::RADIUS, palette.bg_secondary);
-    }
-    let color = if running {
-        palette.text
-    } else {
-        palette.text_tertiary.gamma_multiply(0.6)
-    };
-    draw_glyph(ui.painter(), rect, Glyph::Eye, color, 0.95);
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect,
-            theme::RADIUS,
-            egui::Stroke::new(1.5, palette.brand_text),
-            egui::StrokeKind::Outside,
-        );
-    }
-    response.on_hover_text(tip)
-}
+use super::icons::{Glyph, bare_icon_button};
 
 /// One row per setting of `effect`, described by `info`, with its animation
 /// and what drives it. Returns whether anything changed.
@@ -60,9 +29,10 @@ pub(crate) fn params_editor(
     *effect != before
 }
 
-/// The effects of a scene: add from the catalog, bypass, remove, settings.
-/// Each effect is a row with its switch, its name and a remove button; the
-/// settings fold under it. Returns whether anything changed.
+/// The effects of a scene: a row with the add button, then one row per
+/// effect (its name, the settings button, the eye that pauses it, the
+/// remove button) with its settings folded under it. Returns whether
+/// anything changed.
 pub(crate) fn effects_panel(
     ui: &mut egui::Ui,
     id: &str,
@@ -72,15 +42,41 @@ pub(crate) fn effects_panel(
     let palette = theme::palette(ui);
     let mut changed = false;
     let mut remove = None;
-    if effects.is_empty() {
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new("Aucun effet. Ajoutez-en un : il s'applique à toute la scène.")
-                    .color(palette.text_tertiary),
-            )
-            .wrap(),
-        );
-    }
+    let mut added = None;
+
+    ui.horizontal(|ui| {
+        if effects.is_empty() {
+            ui.label(egui::RichText::new("Aucun effet").color(palette.text_tertiary))
+                .on_hover_text("Un effet s'applique à toute la scène");
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let button = bare_icon_button(ui, Glyph::Plus, "Ajouter un effet", true);
+            egui::Popup::menu(&button).show(|ui| {
+                for info in CATALOG {
+                    if ui.selectable_label(false, info.label).clicked() {
+                        added = Some(info.create());
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui
+                    .selectable_label(false, "Shader ISF…")
+                    .on_hover_text("Choisir un fichier ISF (.fs)")
+                    .clicked()
+                    && let Some(path) = pick_isf_file()
+                {
+                    added = Some(isf_effect(&path));
+                    ui.close();
+                }
+                ui.separator();
+                if let Some(path) = plugins.menu_items(ui, true) {
+                    added = Some(isf_effect(&path));
+                    ui.close();
+                }
+            });
+        });
+    });
+
     for (index, effect) in effects.iter_mut().enumerate() {
         let info = match describe(effect) {
             Ok(info) => info,
@@ -90,66 +86,61 @@ pub(crate) fn effects_panel(
             }
         };
         let row_id = format!("{id}-{index}");
-        let state = egui::collapsing_header::CollapsingState::load_with_default_open(
-            ui.ctx(),
-            ui.make_persistent_id(&row_id),
-            true,
-        );
+        let open_key = ui.make_persistent_id(("effect-open", &row_id));
+        let mut open = ui
+            .data_mut(|d| d.get_persisted::<bool>(open_key))
+            .unwrap_or(true);
         let bypassed = effect.bypass;
-        let header = state.show_header(ui, |ui| {
-            let tip = if bypassed {
-                "Effet en pause : cliquer pour l'activer"
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+            let width = ui.available_width() - 3.0 * theme::CONTROL_HEIGHT - 3.0 * theme::SPACE_2;
+            egui::Frame::new()
+                .fill(palette.bg_secondary)
+                .corner_radius(theme::RADIUS)
+                .inner_margin(egui::Margin::symmetric(8, 0))
+                .show(ui, |ui| {
+                    ui.set_width(width.max(80.0) - 16.0);
+                    ui.set_height(theme::CONTROL_HEIGHT);
+                    ui.horizontal_centered(|ui| {
+                        let color = if bypassed {
+                            palette.text_tertiary
+                        } else {
+                            palette.text
+                        };
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(info.label).color(color))
+                                .truncate(),
+                        );
+                    });
+                });
+            if bare_icon_button(ui, Glyph::Sliders, "Réglages de l'effet", true).clicked() {
+                open = !open;
+            }
+            let (glyph, tip) = if bypassed {
+                (Glyph::EyeOff, "Effet en pause : cliquer pour l'activer")
             } else {
-                "Effet actif : cliquer pour le mettre en pause"
+                (Glyph::Eye, "Effet actif : cliquer pour le mettre en pause")
             };
-            if bypass_toggle(ui, !bypassed, tip).clicked() {
+            if bare_icon_button(ui, glyph, tip, true).clicked() {
                 effect.bypass = !effect.bypass;
                 changed = true;
             }
-            let color = if bypassed {
-                palette.text_tertiary
-            } else {
-                palette.text
-            };
-            ui.label(egui::RichText::new(info.label).color(color));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, Glyph::Trash, "Retirer l'effet", true).clicked() {
-                    remove = Some(index);
-                }
-            });
+            if bare_icon_button(ui, Glyph::Minus, "Retirer l'effet", true).clicked() {
+                remove = Some(index);
+            }
         });
-        header.body(|ui| {
+        if open {
             changed |= params_editor(ui, &row_id, info, effect);
-        });
+        }
+        ui.data_mut(|d| d.insert_persisted(open_key, open));
     }
     if let Some(index) = remove {
         effects.remove(index);
         changed = true;
     }
-    egui::ComboBox::from_id_salt((id, "add"))
-        .selected_text("Ajouter un effet…")
-        .show_ui(ui, |ui| {
-            for info in CATALOG {
-                if ui.selectable_label(false, info.label).clicked() {
-                    effects.push(info.create());
-                    changed = true;
-                }
-            }
-            ui.separator();
-            if ui
-                .selectable_label(false, "Shader ISF…")
-                .on_hover_text("Choisir un fichier ISF (.fs)")
-                .clicked()
-                && let Some(path) = pick_isf_file()
-            {
-                effects.push(isf_effect(&path));
-                changed = true;
-            }
-            ui.separator();
-            if let Some(path) = plugins.menu_items(ui, true) {
-                effects.push(isf_effect(&path));
-                changed = true;
-            }
-        });
+    if let Some(effect) = added {
+        effects.push(effect);
+        changed = true;
+    }
     changed
 }

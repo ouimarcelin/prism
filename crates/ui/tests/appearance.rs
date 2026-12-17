@@ -80,3 +80,47 @@ fn the_eye_puts_a_paint_aside_and_brings_it_back_and_minus_removes_it() {
     assert!(state.fill.is_none(), "removed");
     assert!(matches!(state.stroke, None | Some(Paint::Solid { .. })));
 }
+
+#[test]
+fn the_effects_block_adds_pauses_and_removes_an_effect() {
+    let status = EngineStatus::default();
+    let mut panel = ControlPanel::new(Document::default(), Vec::new());
+    let mut themed = false;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 760.0))
+        .build_ui(|ui| {
+            if !themed {
+                prism_ui::apply_theme(ui.ctx());
+                themed = true;
+                return;
+            }
+            let frame = FrameInfo {
+                status: &status,
+                preview: None,
+                screens: &[],
+                output_screens: &[],
+                audio: Default::default(),
+                midi: Default::default(),
+            };
+            panel.ui(ui, &frame);
+        });
+    harness.run_steps(3);
+    harness.get_by_label("Ajouter un effet").click();
+    harness.run_steps(3);
+    let first = prism_fx::CATALOG[0].label;
+    harness.get_by_label(first).click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Retirer l'effet").is_some());
+    harness
+        .get_by_label("Effet actif : cliquer pour le mettre en pause")
+        .click();
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label("Effet en pause : cliquer pour l'activer")
+            .is_some()
+    );
+    harness.get_by_label("Retirer l'effet").click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Retirer l'effet").is_none());
+}
