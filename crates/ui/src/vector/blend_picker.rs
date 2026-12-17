@@ -1,6 +1,8 @@
 //! Choosing a blend mode by pointing at it: while the pointer is over a
-//! mode of the list it applies, so the result shows at once; leaving the
-//! list without a click puts the old mode back.
+//! mode of the list it applies, so the result shows at once in the work
+//! plane and the output; the title of the button keeps the mode in place
+//! until one is clicked. Leaving the list without a click puts the old mode
+//! back.
 
 use egui::Response;
 use prism_core::BlendMode;
@@ -36,12 +38,12 @@ pub(crate) fn blend_picker(
         }
     };
     let (mut response, open) = if in_menu {
-        let shown = ui.menu_button(labels::blend(*mode), &mut list);
+        let shown = ui.menu_button(labels::blend(kept), &mut list);
         (shown.response, shown.inner.is_some())
     } else {
         let shown = egui::ComboBox::from_id_salt(("blend", id))
             .width(width)
-            .selected_text(labels::blend(*mode))
+            .selected_text(labels::blend(kept))
             .show_ui(ui, &mut list);
         (shown.response, shown.inner.is_some())
     };

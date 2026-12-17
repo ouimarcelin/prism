@@ -436,7 +436,10 @@ fn the_blend_list_of_a_scene_stays_open_and_applies_the_mode_under_the_pointer()
     harness.get_by_label("Produit").hover();
     harness.run_steps(4);
     let open = harness.query_by_label("Écrêtage").is_some();
+    // The title keeps the mode in place; the preview shows in the views.
+    let title_kept = harness.get_all_by_label_contains("Normal").next().is_some();
     drop(harness);
+    assert!(title_kept, "the title does not follow the pointer");
     assert!(open, "the menu stays open while the list is shown");
     assert_eq!(
         panel.document().scenes()[0].layer.blend_mode,
