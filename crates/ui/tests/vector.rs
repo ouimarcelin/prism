@@ -519,3 +519,80 @@ fn the_view_menu_fits_the_plane_and_the_edit_menu_disables_what_needs_a_selectio
     click_text(&ctx, &mut panel, "Grouper");
     assert!(panel.document().scenes()[0].items().is_empty());
 }
+
+const GROUPED_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><g id="duo"><rect width="100" height="100" fill="#336699"/><circle cx="150" cy="50" r="40" fill="#ff8000"/></g></svg>"##;
+
+#[test]
+fn a_drawing_pasted_from_another_program_keeps_its_groups_and_lands_in_the_middle() {
+    let (ctx, mut panel) = start();
+    frame(&ctx, &mut panel, vec![Event::Paste(GROUPED_SVG.to_owned())]);
+    frame(&ctx, &mut panel, Vec::new());
+    let scene = &panel.document().scenes()[0];
+    assert_eq!(scene.items().len(), 1, "one group");
+    assert_eq!(scene.items()[0].name, "duo");
+    assert_eq!(scene.items()[0].children().len(), 2);
+    let bounds = scene.bounds_of(scene.items()[0].id).unwrap();
+    let (cx, cy) = (
+        (bounds.min.x + bounds.max.x) / 2.0,
+        (bounds.min.y + bounds.max.y) / 2.0,
+    );
+    let (w, h) = (
+        scene.resolution.width as f32 / 2.0,
+        scene.resolution.height as f32 / 2.0,
+    );
+    assert!((cx - w).abs() < 1.0 && (cy - h).abs() < 1.0, "centered");
+    // Undo takes it back.
+    frame(&ctx, &mut panel, vec![press(Key::Z, Modifiers::COMMAND)]);
+    assert!(panel.document().scenes()[0].items().is_empty());
+}
+
+#[test]
+fn text_that_is_not_a_drawing_pastes_nothing() {
+    let (ctx, mut panel) = start();
+    frame(&ctx, &mut panel, vec![Event::Paste("bonjour".to_owned())]);
+    frame(&ctx, &mut panel, Vec::new());
+    assert!(panel.document().scenes()[0].items().is_empty());
+}
+
+#[test]
+fn copying_writes_a_drawing_other_programs_can_paste_and_pasting_it_here_keeps_the_items() {
+    let (ctx, mut panel) = start();
+    frame(&ctx, &mut panel, vec![Event::Paste(GROUPED_SVG.to_owned())]);
+    frame(&ctx, &mut panel, Vec::new());
+    // The pasted group is selected: copy it.
+    let status = EngineStatus::default();
+    let info = FrameInfo {
+        status: &status,
+        preview: None,
+        screens: &[],
+        output_screens: &[],
+        audio: Default::default(),
+        midi: Default::default(),
+    };
+    let raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))),
+        events: vec![Event::Copy],
+        ..RawInput::default()
+    };
+    let mut output = ctx.run_ui(raw, |ui| {
+        panel.ui(ui, &info);
+    });
+    output.textures_delta.clear();
+    let copied: Vec<String> = output
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copied.len(), 1, "one text on the clipboard");
+    assert!(copied[0].contains("<svg") && copied[0].contains(r#"id="duo""#));
+    // Pasting it back adds the group again.
+    frame(&ctx, &mut panel, vec![Event::Paste(copied[0].clone())]);
+    frame(&ctx, &mut panel, Vec::new());
+    let scene = &panel.document().scenes()[0];
+    assert_eq!(scene.items().len(), 2);
+    assert_eq!(scene.items()[1].children().len(), 2);
+}

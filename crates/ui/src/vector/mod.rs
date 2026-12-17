@@ -16,6 +16,7 @@ mod panel;
 mod scenes;
 mod section;
 mod states;
+pub(crate) mod svg;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tool;

@@ -283,7 +283,7 @@ impl ControlPanel {
     pub fn drop_files(&mut self, files: &[PathBuf]) {
         if self.import_media(files) == 0 {
             self.dialogs.message = Some(format!(
-                "Aucun média reconnu. Formats acceptés : {}, {}, ou un dossier d'images PNG.",
+                "Aucun média reconnu. Formats acceptés : {}, {}, svg, ou un dossier d'images PNG.",
                 VIDEO_EXTENSIONS.join(", "),
                 IMAGE_EXTENSIONS.join(", ")
             ));
@@ -581,6 +581,14 @@ impl ControlPanel {
                 ui.separator();
                 if ui.button("Importer des médias…").clicked() {
                     self.import_dialog();
+                    ui.close();
+                }
+                if ui
+                    .button("Importer un dessin vectoriel…")
+                    .on_hover_text("Un fichier SVG : ses groupes et ses tracés deviennent des formes, au milieu de la scène")
+                    .clicked()
+                {
+                    self.import_vector_dialog();
                     ui.close();
                 }
                 if ui.button("Importer une séquence d'images…").clicked() {
@@ -1085,6 +1093,20 @@ impl ControlPanel {
             .pick_files()
         {
             self.import_media(&files);
+        }
+    }
+
+    pub(crate) fn import_vector_dialog(&mut self) {
+        let Some(files) = rfd::FileDialog::new()
+            .add_filter("Dessins vectoriels (SVG)", &["svg"])
+            .pick_files()
+        else {
+            return;
+        };
+        if self.import_media(&files) == 0 {
+            self.dialogs.message = Some(
+                "Aucun dessin lisible dans ces fichiers : Prism lit les fichiers SVG.".to_owned(),
+            );
         }
     }
 

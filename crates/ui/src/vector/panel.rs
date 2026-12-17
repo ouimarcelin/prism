@@ -197,6 +197,7 @@ impl ControlPanel {
     ) {
         // A menu entry acts even while a text field has the keyboard.
         let typing = ctx.egui_wants_keyboard_input();
+        let from_menu = from_menus.clone();
         let mut events: Vec<(Key, Modifiers)> = from_menus;
         if typing && events.is_empty() {
             return;
@@ -218,10 +219,53 @@ impl ControlPanel {
                     .collect::<Vec<_>>()
             }));
         }
+        // The system clipboard: the keys Copy, Cut and Paste reach the
+        // window as events of their own, not as keys.
+        let mut clips = Vec::new();
+        if !typing {
+            ctx.input(|input| {
+                for event in &input.events {
+                    match event {
+                        egui::Event::Copy => clips.push(Clip::Copy),
+                        egui::Event::Cut => clips.push(Clip::Cut),
+                        egui::Event::Paste(text) => clips.push(Clip::Paste(text.clone())),
+                        _ => {}
+                    }
+                }
+            });
+        }
+        let command = Mods {
+            shift: false,
+            alt: false,
+            command: true,
+        };
+        for clip in clips {
+            match clip {
+                Clip::Copy => {
+                    workspace.key(scene, Key::C, command, canvas);
+                }
+                Clip::Cut => {
+                    workspace.key(scene, Key::X, command, canvas);
+                }
+                Clip::Paste(text) => {
+                    workspace.paste_text(scene, &text);
+                }
+            }
+        }
         for (key, modifiers) in events {
             // Undo and redo, and the keys of the file menu, are handled by
             // the panel.
             if modifiers.command && matches!(key, Key::Z | Key::N | Key::O | Key::S | Key::Q) {
+                continue;
+            }
+            // Edit > Paste: the clipboard of the system may hold a drawing.
+            if from_menu.contains(&(key, modifiers))
+                && modifiers.command
+                && !modifiers.shift
+                && key == Key::V
+            {
+                let text = system_clipboard().unwrap_or_default();
+                workspace.paste_text(scene, &text);
                 continue;
             }
             workspace.key(
@@ -235,6 +279,7 @@ impl ControlPanel {
                 canvas,
             );
         }
+        workspace.publish_copy(ctx, scene);
     }
 
     /// Undo and redo of the scene edits, from the keyboard.
@@ -254,4 +299,16 @@ impl ControlPanel {
             self.document.undo_scenes();
         }
     }
+}
+
+/// What the keyboard gave to the clipboard, in the order it came.
+enum Clip {
+    Copy,
+    Cut,
+    Paste(String),
+}
+
+/// The text on the clipboard of the system, when there is some.
+fn system_clipboard() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get_text().ok()
 }

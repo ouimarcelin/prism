@@ -2973,6 +2973,7 @@ dependencies = [
 name = "prism-ui"
 version = "0.0.0"
 dependencies = [
+ "arboard",
  "egui",
  "egui_kittest",
  "prism-audio",
@@ -2986,6 +2987,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "usvg",
 ]
 
 [[package]]

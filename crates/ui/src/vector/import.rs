@@ -27,8 +27,40 @@ fn source_of(path: &std::path::Path) -> Option<MediaSource> {
     }
 }
 
+/// Whether `path` is an SVG drawing, by its extension.
+pub(crate) fn is_svg(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+}
+
+/// Adds the drawing of an SVG file to the top of `scene`, in the middle,
+/// as one group named after the file when it holds several items. Returns
+/// whether anything was drawn.
+fn import_svg(scene: &mut Scene, file: &std::path::Path, size: Pos) -> bool {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return false;
+    };
+    let Some(items) = super::svg::read(&text, size) else {
+        return false;
+    };
+    let ids: Vec<_> = items
+        .iter()
+        .filter_map(|item| scene.insert_copy(None, item).ok())
+        .collect();
+    if ids.len() > 1
+        && let Ok(group) = scene.group(&ids)
+        && let Some(item) = scene.find_mut(group)
+    {
+        item.name = file
+            .file_stem()
+            .map_or_else(|| "Dessin".to_owned(), |n| n.to_string_lossy().into_owned());
+    }
+    !ids.is_empty()
+}
+
 /// Adds to the top of `scene` one shape per recognised file of `files`, the
-/// size of the drawing, painted with the media. Returns how many.
+/// size of the drawing, painted with the media, and the drawing of each SVG
+/// file. Returns how many files were taken.
 pub fn import_into(scene: &mut Scene, files: &[PathBuf]) -> usize {
     let size = Pos::new(
         scene.resolution.width as f32,
@@ -36,6 +68,10 @@ pub fn import_into(scene: &mut Scene, files: &[PathBuf]) -> usize {
     );
     let mut added = 0;
     for file in files {
+        if is_svg(file) {
+            added += usize::from(import_svg(scene, file, size));
+            continue;
+        }
         let Some(source) = source_of(file) else {
             continue;
         };
@@ -91,5 +127,27 @@ mod tests {
         let mut scene = Scene::new("s");
         assert_eq!(import_into(&mut scene, &["/absent/fichier.txt".into()]), 0);
         assert!(scene.items().is_empty());
+    }
+
+    #[test]
+    fn an_svg_file_becomes_its_drawing_in_the_middle() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("logo.svg");
+        fs::write(
+            &file,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="20" height="40" fill="#fff"/><rect x="20" width="20" height="40" fill="#000"/></svg>"##,
+        )
+        .unwrap();
+        let broken = dir.path().join("cassé.svg");
+        fs::write(&broken, "pas du svg").unwrap();
+        let mut scene = Scene::new("s");
+        scene.resolution = Resolution {
+            width: 640,
+            height: 360,
+        };
+        assert_eq!(import_into(&mut scene, &[file, broken]), 1);
+        assert_eq!(scene.items().len(), 1, "one group for the two items");
+        assert_eq!(scene.items()[0].name, "logo");
+        assert_eq!(scene.items()[0].children().len(), 2);
     }
 }

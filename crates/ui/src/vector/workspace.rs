@@ -44,6 +44,11 @@ pub(crate) struct Workspace {
     fitted: Option<Resolution>,
     /// What was last copied.
     pub(crate) clipboard: Vec<Item>,
+    /// The text put on the system clipboard for `clipboard`, to know it
+    /// again when it comes back.
+    clipboard_text: String,
+    /// Items were copied since the system clipboard was written.
+    copied: bool,
     pub(crate) layers: super::layers::LayersState,
 }
 
@@ -146,6 +151,41 @@ impl Workspace {
         self.editor.prune(scene);
     }
 
+    /// Pastes what the clipboard of the system holds: the items copied
+    /// here, with everything they carry, or a drawing from another program
+    /// (SVG), groups kept, in the middle of the scene. Returns whether
+    /// anything was pasted.
+    pub(crate) fn paste_text(&mut self, scene: &mut Scene, text: &str) -> bool {
+        if !self.clipboard.is_empty() && text == self.clipboard_text {
+            let items = self.clipboard.clone();
+            return self.editor.paste(scene, &items, false);
+        }
+        let size = Pos::new(
+            scene.resolution.width as f32,
+            scene.resolution.height as f32,
+        );
+        let Some(items) = super::svg::find_svg(text).and_then(|svg| super::svg::read(svg, size))
+        else {
+            return false;
+        };
+        self.editor.paste(scene, &items, false)
+    }
+
+    /// Writes the items copied since the last call to the clipboard of the
+    /// system, as SVG, so that other programs can paste them and so that a
+    /// paste here knows them again.
+    pub(crate) fn publish_copy(&mut self, ctx: &egui::Context, scene: &Scene) {
+        if !std::mem::take(&mut self.copied) || self.clipboard.is_empty() {
+            return;
+        }
+        let size = Pos::new(
+            scene.resolution.width as f32,
+            scene.resolution.height as f32,
+        );
+        self.clipboard_text = super::svg::write(&self.clipboard, size);
+        ctx.copy_text(self.clipboard_text.clone());
+    }
+
     fn command_key(&mut self, scene: &mut Scene, key: Key, mods: Mods, canvas: Rect) -> bool {
         let editor = &mut self.editor;
         let changed = match (key, mods.shift, mods.alt) {
@@ -174,10 +214,12 @@ impl Workspace {
             (Key::Num3, false, true) => editor.show_all(scene),
             (Key::C, false, false) => {
                 self.clipboard = editor.copy_selection(scene);
+                self.copied = true;
                 false
             }
             (Key::X, false, false) => {
                 self.clipboard = editor.copy_selection(scene);
+                self.copied = true;
                 editor.delete_items(scene)
             }
             (Key::V | Key::F, false, false) => editor.paste(scene, &self.clipboard, false),
