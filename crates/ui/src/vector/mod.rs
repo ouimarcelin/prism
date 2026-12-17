@@ -15,7 +15,7 @@ mod paint;
 mod paint_block;
 mod panel;
 mod scenes;
-mod section;
+pub(crate) mod section;
 mod states;
 pub(crate) mod svg;
 #[cfg(test)]

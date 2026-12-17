@@ -34,7 +34,7 @@ fn a_screen_chip_selects_it_and_the_mirror_chip_flips_that_screen() {
     harness.run_steps(3);
     harness.get_all_by_label("Droite").next().unwrap().click();
     harness.run_steps(2);
-    harness.get_by_label("Miroir H").click();
+    harness.get_all_by_label("Miroir H").next().unwrap().click();
     harness.run_steps(2);
     drop(harness);
     let screens = panel.document().composition().stage.screens();

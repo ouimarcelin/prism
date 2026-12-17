@@ -35,7 +35,7 @@ mod vector;
 pub use document::{Document, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, is_image, is_video};
 pub use panel::{Action, AudioStatus, ControlPanel, FrameInfo, MidiStatus, Screen};
 pub use preferences::{Layout, MAX_RECENT, Preferences};
-pub use shortcuts::{SHORTCUT_HELP, Shortcut};
+pub use shortcuts::{SHORTCUT_GROUPS, Shortcut, ShortcutGroup};
 pub use stage::StageFrame;
 pub use theme::apply_theme;
 /// Adds media files to a scene, one shape each: see the scene import.

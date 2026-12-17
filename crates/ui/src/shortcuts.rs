@@ -33,57 +33,94 @@ impl Shortcut {
     }
 }
 
-/// Shortcuts listed in the help window: key, then action. Any key without
-/// modifier can also be learned (Contrôle > Apprentissage MIDI), and then
-/// does what it was learned for instead.
-pub const SHORTCUT_HELP: [(&str, &str); 24] = [
+/// A group of shortcuts in the help window: its title, then key and action.
+pub type ShortcutGroup = (&'static str, &'static [(&'static str, &'static str)]);
+
+/// Shortcuts listed in the help window, by theme. Any key without modifier
+/// can also be learned (Contrôle > Apprentissage MIDI), and then does what
+/// it was learned for instead.
+pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
     (
-        "1 à 9",
-        "Rappeler la scène de ce numéro (aussi dans la sortie)",
-    ),
-    ("V", "Sélection"),
-    ("A", "Sélection directe : points d'ancrage et poignées"),
-    ("P", "Plume ; Alt+clic sur un point : le convertir"),
-    ("+ / −", "Ajouter / supprimer un point d'ancrage"),
-    ("Maj + C", "Convertir un point d'ancrage"),
-    ("M / L", "Rectangle / ellipse"),
-    (
-        "H / Z",
-        "Main / zoom ; Cmd + 0 : tout voir, Cmd + 1 : 100 %",
-    ),
-    ("Cmd + G", "Grouper ; Maj + Cmd + G : dissocier"),
-    (
-        "Cmd + ] / [",
-        "Avancer / reculer ; avec Maj : devant / derrière",
+        "Outils",
+        &[
+            ("V", "Sélection"),
+            ("A", "Sélection directe : points d'ancrage et poignées"),
+            (
+                "P",
+                "Plume : tracer, ajouter ou supprimer un point (Alt + clic : convertir)",
+            ),
+            ("M / L", "Rectangle / ellipse"),
+            ("H / Z", "Main / zoom"),
+        ],
     ),
     (
-        "Cmd + 2 / 3",
-        "Verrouiller / masquer ; avec Alt : tout déverrouiller / afficher",
+        "Édition",
+        &[
+            ("Cmd + Z", "Annuler"),
+            ("Cmd + Maj + Z", "Rétablir"),
+            (
+                "Cmd + C / X",
+                "Copier / couper (aussi vers les autres logiciels, en SVG)",
+            ),
+            (
+                "Cmd + V",
+                "Coller : éléments copiés ou dessin SVG, au milieu de la scène",
+            ),
+            ("Cmd + F / B", "Coller devant / derrière"),
+            ("Cmd + A", "Tout sélectionner"),
+            ("Suppr", "Supprimer la sélection"),
+        ],
     ),
     (
-        "Cmd + C, X, F, B",
-        "Copier, couper, coller devant, coller derrière",
+        "Objet",
+        &[
+            ("Cmd + G", "Grouper ; avec Maj : dissocier"),
+            (
+                "Cmd + ] / [",
+                "Avancer / reculer ; avec Maj : devant / derrière",
+            ),
+            (
+                "Cmd + 2 / 3",
+                "Verrouiller / masquer ; avec Alt : tout déverrouiller / afficher",
+            ),
+        ],
     ),
-    ("T", "Tap tempo : frapper en rythme (fenêtre de sortie)"),
     (
-        "R",
-        "Resync : la mesure commence maintenant (fenêtre de sortie)",
+        "Affichage",
+        &[
+            ("Cmd + 0", "Tout voir"),
+            ("Cmd + 1", "Taille réelle (100 %)"),
+            ("Cmd + + / −", "Zoom avant / arrière"),
+        ],
     ),
     (
-        "F",
-        "Ouvrir ou fermer la sortie plein écran (fenêtre de sortie)",
+        "Scènes et sortie",
+        &[
+            (
+                "1 à 9",
+                "Rappeler la scène de ce numéro (aussi dans la sortie)",
+            ),
+            ("T", "Tap tempo : frapper en rythme (fenêtre de sortie)"),
+            (
+                "R",
+                "Resync : la mesure commence maintenant (fenêtre de sortie)",
+            ),
+            (
+                "F",
+                "Ouvrir ou fermer la sortie plein écran (fenêtre de sortie)",
+            ),
+            ("Échap", "Fermer la sortie plein écran"),
+        ],
     ),
-    ("Échap", "Fermer la sortie plein écran (fenêtre de sortie)"),
-    ("Cmd + N", "Nouveau projet"),
-    ("Cmd + O", "Ouvrir un projet"),
-    ("Cmd + S", "Enregistrer"),
-    ("Cmd + Maj + S", "Enregistrer sous"),
-    ("Cmd + Q", "Quitter"),
-    ("Cmd + Z", "Annuler la dernière modification"),
-    ("Cmd + Maj + Z", "Rétablir"),
     (
-        "Contrôle",
-        "Apprentissage MIDI : cliquer une commande (réglage, scène…), appuyer",
+        "Projet",
+        &[
+            ("Cmd + N", "Nouveau"),
+            ("Cmd + O", "Ouvrir"),
+            ("Cmd + S", "Enregistrer"),
+            ("Cmd + Maj + S", "Enregistrer sous"),
+            ("Cmd + Q", "Quitter"),
+        ],
     ),
 ];
 
@@ -101,5 +138,20 @@ mod tests {
         assert_eq!(Shortcut::from_text("t"), Some(Shortcut::TapTempo));
         assert_eq!(Shortcut::from_text("R"), Some(Shortcut::Resync));
         assert_eq!(Shortcut::from_text("x"), None);
+    }
+
+    #[test]
+    fn the_help_lists_every_shortcut_once_and_none_that_is_gone() {
+        let mut keys = Vec::new();
+        for (title, rows) in SHORTCUT_GROUPS {
+            assert!(!title.is_empty() && !rows.is_empty());
+            keys.extend(rows.iter().map(|(key, _)| *key));
+        }
+        let mut sorted = keys.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), keys.len(), "no key listed twice");
+        // The point tools were folded into the pen (ADR 0064).
+        assert!(!keys.contains(&"+ / −") && !keys.contains(&"Maj + C"));
     }
 }

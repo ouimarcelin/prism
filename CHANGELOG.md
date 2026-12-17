@@ -7,6 +7,7 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 
 ### Modifié
 
+- Fenêtres (ADR 0074) : raccourcis groupés par thème, filtrables et mis à jour ; correspondances MIDI en lignes avec « Tout retirer » ; À propos ; panneau des découpes en sections repliables.
 - Panneau États (ADR 0073) : une ligne par état (couleur, nom modifiable sur place, retrait), clic pour l'afficher sur la sélection.
 - Effets de la scène (ADR 0072) : bouton « + » au catalogue, une ligne par effet (nom, réglages, œil, retrait) dans la disposition du panneau Apparence.
 - Apparence (ADR 0071) : blocs Remplissage et Tracé (code hexadécimal et opacité dans une pastille, œil, retrait, type de peinture, épaisseur, tirets, bouts et coins dépliables).
