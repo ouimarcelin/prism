@@ -174,6 +174,8 @@ pub struct ControlPanel {
     pub(crate) workspace: crate::vector::workspace::Workspace,
     /// Scene being edited.
     pub(crate) scene_index: usize,
+    /// Keys the menus send to the work plane, taken at its next frame.
+    pub(crate) menu_keys: Vec<(Key, Modifiers)>,
     /// What the engine was last asked to show.
     pub(crate) shown_asked: Option<Option<usize>>,
     /// Starts of the MIDI clock already seen.
@@ -205,6 +207,7 @@ impl ControlPanel {
             stage: crate::stage::StageEditor::default(),
             workspace: crate::vector::workspace::Workspace::new(),
             scene_index: 0,
+            menu_keys: Vec::new(),
             shown_asked: Some(None),
             clock_starts: 0,
             timecode_seconds: None,
@@ -585,15 +588,6 @@ impl ControlPanel {
                     ui.close();
                 }
                 ui.separator();
-                let mut light = self.preferences.light_theme;
-                if theme::switch_row(ui, &mut light, "Mode clair")
-                    .on_hover_text("Interface claire, pour le jour et la préparation ; le mode sombre convient mieux en salle")
-                    .changed()
-                {
-                    self.preferences.light_theme = light;
-                    self.save_preferences();
-                }
-                ui.separator();
                 if ui
                     .add(egui::Button::new("Quitter").shortcut_text("Cmd+Q"))
                     .clicked()
@@ -602,31 +596,13 @@ impl ControlPanel {
                     ui.close();
                 }
             });
-            ui.menu_button("Édition", |ui| {
-                if ui
-                    .add_enabled(
-                        self.document.can_undo(),
-                        egui::Button::new("Annuler").shortcut_text("Cmd+Z"),
-                    )
-                    .clicked()
-                {
-                    self.document.undo();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        self.document.can_redo(),
-                        egui::Button::new("Rétablir").shortcut_text("Cmd+Maj+Z"),
-                    )
-                    .clicked()
-                {
-                    self.document.redo();
-                    ui.close();
-                }
-            });
+            ui.menu_button("Édition", |ui| self.edit_menu(ui));
+            ui.menu_button("Objet", |ui| self.object_menu(ui));
+            ui.menu_button("Affichage", |ui| self.view_menu(ui));
             ui.menu_button("Scène", |ui| {
                 if ui.button("Réglages…").clicked() {
                     self.dialogs.composition = true;
+                    ui.close();
                 }
                 if ui
                     .button("Timecode…")
@@ -725,10 +701,15 @@ impl ControlPanel {
             ui.menu_button("Aide", |ui| {
                 if ui.button("Raccourcis clavier").clicked() {
                     self.dialogs.shortcuts = true;
+                    ui.close();
                 }
                 if ui.button("À propos de Prism").clicked() {
                     self.dialogs.about = true;
+                    ui.close();
                 }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.menu_status(ui, frame);
             });
         });
     }

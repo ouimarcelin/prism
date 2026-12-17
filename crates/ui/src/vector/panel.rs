@@ -160,7 +160,8 @@ impl ControlPanel {
                 }
             });
         if let Some(scene) = self.document.scenes_mut().get_mut(index) {
-            Self::vector_keys(ui.ctx(), &mut self.workspace, scene, canvas);
+            let from_menus = std::mem::take(&mut self.menu_keys);
+            Self::vector_keys(ui.ctx(), &mut self.workspace, scene, canvas, from_menus);
         }
         self.document
             .commit_scenes(&before, self.workspace.editor.gesture_open() || knobs);
@@ -192,25 +193,31 @@ impl ControlPanel {
         workspace: &mut super::workspace::Workspace,
         scene: &mut Scene,
         canvas: egui::Rect,
+        from_menus: Vec<(Key, Modifiers)>,
     ) {
-        if ctx.egui_wants_keyboard_input() {
+        // A menu entry acts even while a text field has the keyboard.
+        let typing = ctx.egui_wants_keyboard_input();
+        let mut events: Vec<(Key, Modifiers)> = from_menus;
+        if typing && events.is_empty() {
             return;
         }
-        let events: Vec<(Key, Modifiers)> = ctx.input(|input| {
-            input
-                .events
-                .iter()
-                .filter_map(|event| match event {
-                    egui::Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } => Some((*key, *modifiers)),
-                    _ => None,
-                })
-                .collect()
-        });
+        if !typing {
+            events.extend(ctx.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } => Some((*key, *modifiers)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            }));
+        }
         for (key, modifiers) in events {
             // Undo and redo, and the keys of the file menu, are handled by
             // the panel.

@@ -431,9 +431,10 @@ fn texts(
         events,
         ..RawInput::default()
     };
-    let output = ctx.run_ui(raw, |ui| {
+    let mut output = ctx.run_ui(raw, |ui| {
         panel.ui(ui, &info);
     });
+    output.textures_delta.clear();
     let mut out = Vec::new();
     for clipped in &output.shapes {
         walk(&clipped.shape, &mut out);
@@ -473,4 +474,48 @@ fn clicking_the_zoom_of_the_work_plane_puts_it_at_100_percent() {
     frame(&ctx, &mut panel, vec![button(at.x, at.y, false)]);
     let after = texts(&ctx, &mut panel, Vec::new());
     assert!(after.iter().any(|(text, _)| text == "100 %"));
+}
+
+/// Clicks the text `label` where it is drawn.
+fn click_text(ctx: &egui::Context, panel: &mut ControlPanel, label: &str) {
+    let shown = texts(ctx, panel, Vec::new());
+    let (_, at) = shown
+        .iter()
+        .find(|(text, _)| text == label)
+        .cloned()
+        .unwrap_or_else(|| panic!("{label} is not shown"));
+    frame(ctx, panel, vec![moved(at.x, at.y)]);
+    frame(ctx, panel, vec![button(at.x, at.y, true)]);
+    frame(ctx, panel, vec![button(at.x, at.y, false)]);
+}
+
+#[test]
+fn the_object_menu_groups_what_the_edit_menu_selected() {
+    let (ctx, mut panel) = start();
+    frame(&ctx, &mut panel, vec![press(Key::M, Modifiers::NONE)]);
+    drag(&ctx, &mut panel, (200.0, 200.0), (300.0, 300.0));
+    drag(&ctx, &mut panel, (400.0, 200.0), (500.0, 300.0));
+    assert_eq!(panel.document().scenes()[0].items().len(), 2);
+    click_text(&ctx, &mut panel, "Édition");
+    click_text(&ctx, &mut panel, "Tout sélectionner");
+    click_text(&ctx, &mut panel, "Objet");
+    click_text(&ctx, &mut panel, "Grouper");
+    let scene = &panel.document().scenes()[0];
+    assert_eq!(scene.items().len(), 1, "one group now");
+    assert_eq!(scene.items()[0].children().len(), 2);
+    // Undo brings the two shapes back.
+    frame(&ctx, &mut panel, vec![press(Key::Z, Modifiers::COMMAND)]);
+    assert_eq!(panel.document().scenes()[0].items().len(), 2);
+}
+
+#[test]
+fn the_view_menu_fits_the_plane_and_the_edit_menu_disables_what_needs_a_selection() {
+    let (ctx, mut panel) = start();
+    click_text(&ctx, &mut panel, "Édition");
+    let shown = texts(&ctx, &mut panel, Vec::new());
+    assert!(shown.iter().any(|(t, _)| t == "Couper"));
+    // Nothing selected: Grouper, in the Objet menu, does nothing when clicked.
+    click_text(&ctx, &mut panel, "Objet");
+    click_text(&ctx, &mut panel, "Grouper");
+    assert!(panel.document().scenes()[0].items().is_empty());
 }

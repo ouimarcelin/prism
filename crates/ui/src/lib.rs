@@ -19,6 +19,7 @@ mod labels;
 mod learn;
 mod lighting;
 mod macros;
+mod menus;
 mod objects3d;
 mod panel;
 mod plugins;
