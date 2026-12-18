@@ -1,29 +1,28 @@
 //! The render thread: plays the clips of a composition, mixes them and keeps
 //! the program image up to date, at the composition frame rate.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use prism_audio::{AudioLevels, VoiceCommand};
+use prism_audio::AudioLevels;
 use prism_clock::BeatClock;
-use prism_core::{Composition, Effect, GroupId, LayerId, Resolution, ScreenId, Slot, Unit};
+use prism_core::vector::{ItemId, Scene};
+use prism_core::{Composition, Effect, Resolution, ScreenId, Unit};
 use prism_fx::{EffectChain, EffectRenderer, FrameTime};
 
-use crate::previews::GeneratorPreviews;
-use crate::slot_preview::SlotPreview;
+use crate::fills::SceneFills;
 use prism_render::{
-    Compositor, FrameUploader, Gpu, LayerInput, ScreenTarget, SimulatedScreen, SimulationRenderer,
-    StageRenderer, Transition, WORKING_FORMAT, solid_color_texture, wgpu,
+    ClipRenderer, Compositor, FrameUploader, Gpu, LayerInput, LayerTarget, SceneLayer,
+    ScreenTarget, SimulatedScreen, SimulationRenderer, StageRenderer, StateFade, VectorRenderer,
+    WORKING_FORMAT, solid_color_texture, wgpu,
 };
 
 use crate::lighting::LightingOutput;
 use crate::random::Random;
-use crate::status::{EngineStatus, FrameSteps, Hitch, LayerStatus};
-use crate::stream::ClipStream;
+use crate::status::{EngineStatus, FrameSteps, Hitch};
 
 /// A destination of the program image: a window, later a network stream.
 ///
@@ -65,32 +64,20 @@ impl<'a> OutputImages<'a> {
 
 /// Instruction sent to the render thread.
 pub enum Command {
-    /// Plays this composition from now on. Clips keep playing when they are
-    /// still triggered; [`prism_core::Layer::trigger_count`] tells the engine
-    /// to restart a clip triggered again.
+    /// Plays this composition's format, tempo, stage and lighting from now
+    /// on.
     SetComposition(Box<Composition>),
-    /// Moves the playhead of a layer; `hold` keeps it there (scratching)
-    /// until [`Command::Release`].
-    Seek {
-        /// Layer concerned.
-        layer: LayerId,
-        /// Position in seconds from the start of the media.
-        position: f64,
-        /// Whether to hold the playhead at that position.
-        hold: bool,
-    },
-    /// Lets a held playhead move again.
-    Release {
-        /// Layer concerned.
-        layer: LayerId,
-    },
-    /// Jumps to a cue point of the clip playing on a layer.
-    JumpToCue {
-        /// Layer concerned.
-        layer: LayerId,
-        /// Cue point index.
-        index: usize,
-    },
+    /// Replaces the vector scenes of the project. A scene shown stays shown
+    /// when it still exists.
+    SetScenes(Vec<Scene>),
+    /// Shows the scene at this index, or an empty image for `None`. An
+    /// index past the last scene counts as `None`.
+    ShowScene(Option<usize>),
+    /// Shows these scenes too, with the one of [`Command::ShowScene`]: the
+    /// scenes shown together are stacked in the order of the project, the
+    /// first at the back, each as its layer settings say. Indices past the
+    /// last scene are ignored.
+    ShowAlso(Vec<usize>),
     /// Presents the program to `output` after every frame, from now on.
     AddOutput {
         /// Identifier chosen by the caller, to remove the output later.
@@ -116,40 +103,19 @@ pub enum Command {
         /// Instant of the first beat of the bar.
         at: Instant,
     },
-    /// Plays the sound of the clips through this mixer, or stops it.
-    SetSound(Option<Sender<VoiceCommand>>),
-    /// The timecode followed: its seconds at an instant, or `None` when it
-    /// stops. Clips with a timecode start follow it.
-    Timecode(Option<(f64, Instant)>),
-    /// Draws moving previews of every generator, or stops; see
-    /// [`Engine::generator_previews`].
-    ShowGeneratorPreviews(bool),
-    /// Draws the cell selected in the interface apart from the program, or
-    /// stops; see [`Engine::slot_preview`].
-    PreviewSlot(Option<Slot>),
 }
 
 impl std::fmt::Debug for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SetComposition(_) => f.write_str("SetComposition"),
-            Self::Seek {
-                layer,
-                position,
-                hold,
-            } => write!(f, "Seek({layer}, {position}, hold: {hold})"),
-            Self::Release { layer } => write!(f, "Release({layer})"),
-            Self::JumpToCue { layer, index } => write!(f, "JumpToCue({layer}, {index})"),
+            Self::SetScenes(scenes) => write!(f, "SetScenes({})", scenes.len()),
+            Self::ShowScene(index) => write!(f, "ShowScene({index:?})"),
+            Self::ShowAlso(indices) => write!(f, "ShowAlso({indices:?})"),
             Self::AddOutput { id, .. } => write!(f, "AddOutput({id})"),
             Self::RemoveOutput { id } => write!(f, "RemoveOutput({id})"),
             Self::Tap { bpm, .. } => write!(f, "Tap({bpm} BPM)"),
             Self::Resync { .. } => f.write_str("Resync"),
-            Self::SetSound(sound) => write!(f, "SetSound({})", sound.is_some()),
-            Self::Timecode(timecode) => {
-                write!(f, "Timecode({:?})", timecode.map(|(seconds, _)| seconds))
-            }
-            Self::ShowGeneratorPreviews(show) => write!(f, "ShowGeneratorPreviews({show})"),
-            Self::PreviewSlot(slot) => write!(f, "PreviewSlot({slot:?})"),
         }
     }
 }
@@ -208,96 +174,6 @@ impl ProgramOutput {
     }
 }
 
-/// Runtime state of one layer: the clip playing and the clip fading out.
-struct LayerRuntime {
-    id: LayerId,
-    current: Option<ClipStream>,
-    previous: Option<ClipStream>,
-    transition_elapsed: f64,
-    transition_duration: f64,
-    seen_triggers: u64,
-}
-
-impl LayerRuntime {
-    fn new(id: LayerId, seen_triggers: u64) -> Self {
-        Self {
-            id,
-            current: None,
-            previous: None,
-            transition_elapsed: 0.0,
-            transition_duration: 0.0,
-            seen_triggers,
-        }
-    }
-
-    /// Replaces the clip playing, fading from the old one when a transition
-    /// time is set and the old clip has a frame on screen.
-    fn switch(&mut self, next: Option<ClipStream>, transition_ms: u32) {
-        let old = std::mem::replace(&mut self.current, next);
-        if transition_ms > 0 && old.as_ref().is_some_and(ClipStream::has_frame) {
-            self.previous = old;
-            self.transition_elapsed = 0.0;
-            self.transition_duration = f64::from(transition_ms) / 1000.0;
-        } else {
-            self.previous = None;
-        }
-    }
-
-    /// Progress of the running fade.
-    fn transition_progress(&self) -> Option<f32> {
-        self.previous.as_ref().map(|_| {
-            if self.transition_duration > 0.0 {
-                (self.transition_elapsed / self.transition_duration).clamp(0.0, 1.0) as f32
-            } else {
-                1.0
-            }
-        })
-    }
-
-    /// Advances the fade. It waits for the first frame of the new clip.
-    fn advance_transition(&mut self, elapsed: f64) {
-        if self.previous.is_none() {
-            return;
-        }
-        let incoming_ready = self
-            .current
-            .as_ref()
-            .is_none_or(|stream| stream.has_frame() || stream.has_failed());
-        if incoming_ready {
-            self.transition_elapsed += elapsed;
-        }
-        if self.transition_elapsed >= self.transition_duration {
-            self.previous = None;
-        }
-    }
-
-    fn streams_mut(&mut self) -> impl Iterator<Item = &mut ClipStream> {
-        self.current.iter_mut().chain(self.previous.iter_mut())
-    }
-
-    fn status(&self) -> LayerStatus {
-        let mut status = LayerStatus {
-            layer: Some(self.id),
-            transition: self.transition_progress(),
-            ..LayerStatus::default()
-        };
-        if let Some(stream) = &self.current {
-            status.slot = Some(stream.slot());
-            status.state = stream.state();
-            if let Some((position, duration, frame_count)) = stream.timing() {
-                status.position = position;
-                status.duration = duration;
-                status.frame_count = frame_count;
-            }
-            status.frame = stream.shown_frame();
-            status.held = stream.is_held();
-            status.late_frames = stream.late_frames();
-            status.frame_errors = stream.frame_errors();
-        }
-        status
-    }
-}
-
 /// Frames rendered before intervals count, to leave out the start.
 const WARMUP_FRAMES: u64 = 120;
 
@@ -336,13 +212,56 @@ struct Stats {
     gpu_skips: u64,
 }
 
+/// A scene fading out while the next one fades in over it.
+struct Leaving {
+    scene: Scene,
+    started: Instant,
+    /// How long the change takes, in milliseconds.
+    millis: u32,
+}
+
+impl Leaving {
+    /// How far the change has gone, from 0 to 1.
+    fn progress(&self) -> f32 {
+        (self.started.elapsed().as_secs_f32() * 1000.0 / self.millis.max(1) as f32).min(1.0)
+    }
+}
+
+/// An item of a scene changing state.
+struct RunningFade {
+    scene: usize,
+    item: ItemId,
+    /// Index of the state being left.
+    from: usize,
+    started: Instant,
+}
+
 /// Everything the render thread owns. Driven by [`EngineState::tick`], so
 /// tests can run it frame by frame without a thread.
 pub struct EngineState {
     gpu: Arc<Gpu>,
     composition: Composition,
-    layers: Vec<LayerRuntime>,
-    compositor: Compositor,
+    /// Vector scenes of the project.
+    scenes: Vec<Scene>,
+    /// Scene the interface asked for, which may not exist (yet).
+    wanted: Option<usize>,
+    /// Scene drawn in place of the composition: the wanted one when it
+    /// exists.
+    shown: Option<usize>,
+    /// Scenes shown with the one in place, stacked with it.
+    also: Vec<usize>,
+    /// Images of the scenes drawn one by one, while several are shown or
+    /// one is placed as a layer.
+    stack: StackImages,
+    compositor: Option<Compositor>,
+    clip: Option<ClipRenderer>,
+    vector: VectorRenderer,
+    /// Animated sources the scene on show paints with.
+    fills: SceneFills,
+    /// Items of the scenes changing state, fading from the old one.
+    fades: Vec<RunningFade>,
+    /// The scene being left, while the one now shown fades in.
+    leaving: Option<Leaving>,
     uploader: FrameUploader,
     transparent: wgpu::TextureView,
     program: Arc<ProgramOutput>,
@@ -352,20 +271,14 @@ pub struct EngineState {
     /// Rehearsal of overlapping projectors, while the stage asks for it.
     simulation: Option<Arc<ProgramOutput>>,
     simulation_renderer: SimulationRenderer,
-    /// Previews of the generators, while the interface asks for them.
-    previews: Option<GeneratorPreviews>,
-    /// The selected cell, drawn apart, while the interface asks for it.
-    slot_preview: Option<SlotPreview>,
     /// Colours of the fixtures, sent over DMX.
     lighting: LightingOutput,
     outputs: Vec<(u64, Box<dyn Output>)>,
     random: Random,
     fx: EffectRenderer,
     composition_effects: EffectChain,
-    /// Image the layers are mixed into when the composition has effects.
+    /// Image the scene is drawn into when it has effects.
     mix: Option<(Resolution, wgpu::TextureView)>,
-    /// Images the layers of each group are mixed into.
-    groups: HashMap<GroupId, GroupMix>,
     started: Instant,
     clock: BeatClock,
     beat: f64,
@@ -374,18 +287,13 @@ pub struct EngineState {
     gpu_progress: Arc<GpuProgress>,
     stats: Stats,
     audio: Arc<AudioLevels>,
-    /// Mixer of the sound of the clips, if sound is on.
-    sound: Option<Sender<VoiceCommand>>,
-    /// Timecode followed: its seconds at an instant.
-    timecode: Option<(f64, Instant)>,
-    next_voice: u64,
 }
 
 impl EngineState {
     /// Prepares the GPU resources to play `composition`.
     pub fn new(gpu: Arc<Gpu>, composition: Composition) -> Self {
+        let gpu_for_vector = Arc::clone(&gpu);
         let resolution = composition.resolution();
-        let compositor = Compositor::new(&gpu.device, resolution);
         let uploader = FrameUploader::new(&gpu.device, &gpu.queue);
         let transparent = solid_color_texture(&gpu.device, &gpu.queue, [0.0; 4])
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -400,15 +308,22 @@ impl EngineState {
         let mut state = Self {
             gpu,
             composition: Composition::default(),
-            layers: Vec::new(),
-            compositor,
+            scenes: Vec::new(),
+            wanted: None,
+            shown: None,
+            also: Vec::new(),
+            stack: StackImages::default(),
+            compositor: None,
+            clip: None,
+            vector: VectorRenderer::new(&gpu_for_vector),
+            fills: SceneFills::default(),
+            fades: Vec::new(),
+            leaving: None,
             uploader,
             transparent,
             stage_renderer,
             simulation: None,
             simulation_renderer,
-            previews: None,
-            slot_preview: None,
             lighting,
             program,
             screens: Vec::new(),
@@ -417,7 +332,6 @@ impl EngineState {
             fx,
             composition_effects: EffectChain::default(),
             mix: None,
-            groups: HashMap::new(),
             started: Instant::now(),
             clock: BeatClock::new(composition.tempo.get(), Instant::now()),
             beat: 0.0,
@@ -425,9 +339,6 @@ impl EngineState {
             submitted: 0,
             gpu_progress: Arc::default(),
             audio: Arc::default(),
-            sound: None,
-            timecode: None,
-            next_voice: 0,
             stats: Stats {
                 frames: 0,
                 late_ticks: 0,
@@ -466,11 +377,120 @@ impl EngineState {
         Arc::clone(&self.audio)
     }
 
+    /// Replaces the vector scenes. The scene shown stays shown while it
+    /// exists.
+    pub fn set_scenes(&mut self, scenes: Vec<Scene>) {
+        let now = Instant::now();
+        // An item whose state changed fades from the old one over the
+        // transition time of its scene.
+        for (index, scene) in scenes.iter().enumerate() {
+            let Some(before) = self.scenes.get(index) else {
+                continue;
+            };
+            if scene.transition_ms == 0 {
+                continue;
+            }
+            for id in scene.all_ids() {
+                let (Some(old), Some(new)) = (before.find(id), scene.find(id)) else {
+                    continue;
+                };
+                let (from, to) = (old.appearance.active(), new.appearance.active());
+                if from != to && old.appearance.states().len() == new.appearance.states().len() {
+                    self.fades.retain(|f| !(f.scene == index && f.item == id));
+                    self.fades.push(RunningFade {
+                        scene: index,
+                        item: id,
+                        from,
+                        started: now,
+                    });
+                }
+            }
+        }
+        self.scenes = scenes;
+        let scenes = &self.scenes;
+        self.fades.retain(|f| f.scene < scenes.len());
+        self.show_scene(self.wanted);
+    }
+
+    /// Shows the scene at `index` from the next frame, or the composition
+    /// again for `None`. An index past the last scene counts as `None`.
+    pub fn show_scene(&mut self, index: Option<usize>) {
+        self.wanted = index;
+        let next = index.filter(|&i| i < self.scenes.len());
+        if next != self.shown {
+            // Scene to scene, at the same size: the old one fades out
+            // over the transition time of the new one. Anything else is
+            // a cut.
+            self.leaving = match (self.shown.and_then(|i| self.scenes.get(i)), next) {
+                (Some(old), Some(new))
+                    if self.scenes[new].transition_ms > 0
+                        && old.resolution == self.scenes[new].resolution
+                        && old.layer.is_plain()
+                        && self.scenes[new].layer.is_plain() =>
+                {
+                    Some(Leaving {
+                        scene: old.clone(),
+                        started: Instant::now(),
+                        millis: self.scenes[new].transition_ms,
+                    })
+                }
+                _ => None,
+            };
+        }
+        self.shown = next;
+        self.follow_resolution();
+    }
+
+    /// Index of the scene shown in place of the composition.
+    pub fn shown_scene(&self) -> Option<usize> {
+        self.shown
+    }
+
+    /// Shows `indices` too, stacked with the scene shown.
+    pub fn show_also(&mut self, indices: Vec<usize>) {
+        self.also = indices;
+        self.follow_resolution();
+    }
+
+    /// The scenes drawn, from the back to the front: the one shown and
+    /// those shown with it, once each, in the order of the project.
+    pub fn shown_scenes(&self) -> Vec<usize> {
+        let mut all: Vec<usize> = self
+            .shown
+            .into_iter()
+            .chain(self.also.iter().copied())
+            .filter(|&i| i < self.scenes.len())
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// Whether the scenes shown are drawn one by one and composited: more
+    /// than one, or one with the settings of a layer.
+    fn is_stacked(&self, shown: &[usize]) -> bool {
+        shown.len() > 1
+            || shown
+                .first()
+                .is_some_and(|&i| !self.scenes[i].layer.is_plain())
+    }
+
+    /// Size of the program image: the scenes' when some are shown, else the
+    /// composition's. Scenes shown together share a canvas: the image holds
+    /// all their places.
+    fn follow_resolution(&mut self) {
+        let shown = self.shown_scenes();
+        let resolution = canvas(&self.scenes, &shown)
+            .map_or_else(|| self.composition.resolution(), |(_, size)| size);
+        if resolution != self.program.resolution() {
+            self.program = Arc::new(ProgramOutput::new(&self.gpu.device, resolution));
+        }
+    }
+
     /// Plays `composition` from the next frame.
     pub fn set_composition(&mut self, composition: Composition) {
         let resolution = composition.resolution();
-        if resolution != self.program.resolution() {
-            self.compositor.resize(resolution);
+        if self.shown.is_none() && resolution != self.program.resolution() {
             self.program = Arc::new(ProgramOutput::new(&self.gpu.device, resolution));
         }
         let bpm = composition.tempo.get();
@@ -480,37 +500,15 @@ impl EngineState {
             self.clock.set_bpm(bpm, time);
         }
         self.composition = composition;
-        self.sync_layers();
-        self.enable_sounds();
     }
 
     /// Applies a command.
     pub fn apply(&mut self, command: Command) {
         match command {
             Command::SetComposition(composition) => self.set_composition(*composition),
-            Command::Seek {
-                layer,
-                position,
-                hold,
-            } => {
-                if let Some(stream) = self.current_stream(layer) {
-                    stream.seek(position, hold);
-                }
-            }
-            Command::Release { layer } => {
-                if let Some(stream) = self.current_stream(layer) {
-                    stream.release();
-                }
-            }
-            Command::JumpToCue { layer, index } => {
-                let cue = self
-                    .composition
-                    .active_clip(layer)
-                    .and_then(|(_, clip)| clip.playback.cue_points.get(index).copied().flatten());
-                if let (Some(position), Some(stream)) = (cue, self.current_stream(layer)) {
-                    stream.seek(position, false);
-                }
-            }
+            Command::SetScenes(scenes) => self.set_scenes(scenes),
+            Command::ShowScene(index) => self.show_scene(index),
+            Command::ShowAlso(indices) => self.show_also(indices),
             Command::AddOutput { id, output } => {
                 self.outputs.retain(|(existing, _)| *existing != id);
                 self.outputs.push((id, output));
@@ -521,170 +519,12 @@ impl EngineState {
                 self.clock.align_beat(at);
             }
             Command::Resync { at } => self.clock.restart_bar(at),
-            Command::Timecode(timecode) => self.timecode = timecode,
-            Command::PreviewSlot(slot) => match slot {
-                None => self.slot_preview = None,
-                Some(slot) => {
-                    if self.slot_preview.as_ref().map(SlotPreview::slot) != Some(slot) {
-                        self.slot_preview = Some(SlotPreview::new(
-                            &self.gpu.device,
-                            slot,
-                            self.composition.resolution(),
-                        ));
-                    }
-                }
-            },
-            Command::ShowGeneratorPreviews(show) => {
-                if !show {
-                    self.previews = None;
-                } else if self.previews.is_none() {
-                    let seconds = Instant::now()
-                        .saturating_duration_since(self.started)
-                        .as_secs_f64();
-                    self.previews = Some(GeneratorPreviews::new(
-                        &self.gpu.device,
-                        (self.beat, seconds),
-                    ));
-                }
-            }
-            Command::SetSound(sound) => {
-                self.sound = sound;
-                if self.sound.is_none() {
-                    // Dropping their sound stops the voices.
-                    for runtime in &mut self.layers {
-                        for stream in runtime.streams_mut() {
-                            stream.disable_sound();
-                        }
-                    }
-                }
-                self.enable_sounds();
-            }
-        }
-    }
-
-    /// Tells the mixer where each clip with sound is. A clip sounds at its
-    /// volume times the opacity of its layer (crossfader, solo and bypass
-    /// included); during a transition, the two clips fade into each other.
-    fn update_sounds(&mut self, elapsed: f64, time: FrameTime) {
-        if self.sound.is_none() {
-            return;
-        }
-        for runtime in &mut self.layers {
-            let progress = runtime.transition_progress();
-            let (beat, seconds) = runtime
-                .current
-                .as_ref()
-                .map_or((0.0, 0.0), ClipStream::launched);
-            let moment = time.moment().launched_at(beat, seconds);
-            let layer = self
-                .composition
-                .effective_opacity_at(runtime.id, moment, time.audio)
-                .unwrap_or(0.0);
-            let composition = &self.composition;
-            let volume = |stream: &ClipStream| {
-                composition
-                    .clip(stream.slot())
-                    .map_or(0.0, |clip| clip.playback.volume.get())
-            };
-            if let Some(stream) = &mut runtime.current {
-                let gain = volume(stream) * layer * progress.unwrap_or(1.0);
-                stream.update_sound(elapsed, gain);
-            }
-            if let Some(stream) = &mut runtime.previous {
-                let gain = volume(stream) * layer * (1.0 - progress.unwrap_or(1.0));
-                stream.update_sound(elapsed, gain);
-            }
-        }
-    }
-
-    /// Gives every clip playing its sound, when there is a mixer.
-    fn enable_sounds(&mut self) {
-        let Some(mixer) = &self.sound else {
-            return;
-        };
-        for runtime in &mut self.layers {
-            for stream in runtime.streams_mut() {
-                self.next_voice += 1;
-                stream.enable_sound(self.next_voice, mixer);
-            }
         }
     }
 
     /// Number of outputs presented after every frame.
     pub fn output_count(&self) -> usize {
         self.outputs.len()
-    }
-
-    fn current_stream(&mut self, layer: LayerId) -> Option<&mut ClipStream> {
-        self.layers
-            .iter_mut()
-            .find(|runtime| runtime.id == layer)
-            .and_then(|runtime| runtime.current.as_mut())
-    }
-
-    /// Starts, restarts or stops clips to match the composition.
-    fn sync_layers(&mut self) {
-        // Clips launched now start their envelopes at the last frame, on the
-        // clock frames are rendered with.
-        let now = self.last_tick.unwrap_or_else(Instant::now);
-        let launch = (
-            self.clock.beat_at(now),
-            now.saturating_duration_since(self.started).as_secs_f64(),
-        );
-        let composition = &self.composition;
-        self.layers
-            .retain(|runtime| composition.layer(runtime.id).is_some());
-
-        for layer in composition.layers() {
-            let id = layer.id();
-            let index = match self.layers.iter().position(|runtime| runtime.id == id) {
-                Some(index) => index,
-                None => {
-                    // A new layer starts nothing that was triggered before.
-                    self.layers.push(LayerRuntime::new(id, 0));
-                    self.layers.len() - 1
-                }
-            };
-            let runtime = &mut self.layers[index];
-            let retriggered = layer.trigger_count() != runtime.seen_triggers;
-            runtime.seen_triggers = layer.trigger_count();
-
-            let wanted = composition
-                .active_clip(id)
-                .map(|(column, clip)| (Slot::new(id, column), &clip.source, &clip.playback));
-            match wanted {
-                Some((slot, source, playback)) => match runtime.current.as_mut() {
-                    Some(stream) if stream.plays(slot, source) => {
-                        stream.set_playback(playback);
-                        if retriggered {
-                            stream.restart(launch);
-                        }
-                    }
-                    _ => {
-                        let stream =
-                            ClipStream::open(slot, source.clone(), playback.clone(), launch);
-                        runtime.switch(Some(stream), layer.transition_ms);
-                    }
-                },
-                None => {
-                    if runtime.current.is_some() {
-                        runtime.switch(None, layer.transition_ms);
-                    }
-                }
-            }
-        }
-        // Keep the runtime list in composition order.
-        let order: Vec<LayerId> = composition
-            .layers()
-            .iter()
-            .map(|layer| layer.id())
-            .collect();
-        self.layers.sort_by_key(|runtime| {
-            order
-                .iter()
-                .position(|id| *id == runtime.id)
-                .unwrap_or(usize::MAX)
-        });
     }
 
     /// Renders one frame at time `now`.
@@ -697,40 +537,49 @@ impl EngineState {
         self.beat = self.clock.beat_at(now);
         let tick = 1.0 / self.composition.frame_rate().as_f64();
 
-        // The selected cell, drawn apart.
-        if let Some(preview) = &mut self.slot_preview {
-            let launch = (
-                self.beat,
-                now.saturating_duration_since(self.started).as_secs_f64(),
-            );
-            preview.sync(&self.gpu.device, &self.composition, launch);
-            preview.advance(elapsed, tick, &mut self.random);
+        // Fades that have run their time are over.
+        let scenes = &self.scenes;
+        self.fades.retain(|fade| {
+            scenes.get(fade.scene).is_some_and(|scene| {
+                fade.started.elapsed().as_millis() < u128::from(scene.transition_ms)
+            })
+        });
+        // The sources of the vector scene on show play at its size.
+        let active = self.shown_scenes();
+        let stacked = self.is_stacked(&active);
+        if stacked {
+            self.leaving = None;
         }
-
-        // Playback.
-        for runtime in &mut self.layers {
-            runtime.advance_transition(elapsed);
-            for stream in runtime.streams_mut() {
-                if let Some(clip) = self.composition.clip(stream.slot()) {
-                    stream.set_playback(&clip.playback);
+        match active.is_empty() {
+            false => {
+                let launched = (
+                    self.beat,
+                    now.saturating_duration_since(self.started).as_secs_f64(),
+                );
+                if self.leaving.as_ref().is_some_and(|l| l.progress() >= 1.0) {
+                    self.leaving = None;
                 }
-                stream.receive();
-                stream.advance(elapsed, tick, &mut self.random);
-                // Clips set on the timecode stand where it says; they hold
-                // still while it stops.
-                let start = self
-                    .composition
-                    .clip(stream.slot())
-                    .and_then(|clip| clip.playback.timecode_start);
-                match (start, self.timecode) {
-                    (Some(start), Some((seconds, at))) => {
-                        let now_seconds = seconds + now.saturating_duration_since(at).as_secs_f64();
-                        stream.chase(now_seconds - start);
+                // Every scene shown plays its sources, each once.
+                let mut sources = Vec::new();
+                for &index in &active {
+                    for source in self.scenes[index].sources() {
+                        if !sources.contains(&source) {
+                            sources.push(source);
+                        }
                     }
-                    (Some(_), None) => {}
-                    (None, _) => stream.stop_chasing(),
                 }
+                // The scene being left keeps playing until it is gone.
+                if let Some(leaving) = &self.leaving {
+                    for source in leaving.scene.sources() {
+                        if !sources.contains(&source) {
+                            sources.push(source);
+                        }
+                    }
+                }
+                self.fills.sync(&sources, launched);
+                self.fills.advance(elapsed, tick, &mut self.random);
             }
+            true => self.fills.clear(),
         }
         let played = Instant::now();
 
@@ -751,207 +600,117 @@ impl EngineState {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("engine frame"),
             });
-        for runtime in &mut self.layers {
-            for stream in runtime.streams_mut() {
-                stream.upload(&gpu, &mut self.uploader, &mut encoder);
-            }
-        }
-        if let Some(preview) = &mut self.slot_preview {
-            preview.upload(&gpu, &mut self.uploader, &mut encoder);
-        }
+        self.fills.upload(&gpu, &mut self.uploader, &mut encoder);
         self.uploader.finish(&encoder);
 
-        // Effects of each clip, then of its layer; generated clips drawn.
         let time = FrameTime {
             seconds: now.saturating_duration_since(self.started).as_secs_f64(),
             beat: self.beat,
             audio: self.audio.get(),
             ..FrameTime::default()
         };
-        for runtime in &mut self.layers {
-            let layer_effects = self
-                .composition
-                .layer(runtime.id)
-                .map_or(&[][..], |layer| &layer.effects[..]);
-            for stream in runtime.streams_mut() {
-                let clip = self.composition.clip(stream.slot());
-                let clip_effects = clip.map_or(&[][..], |clip| &clip.effects[..]);
-                // Settings follow the dashboard of the clip, envelopes its
-                // launch.
-                let mut time = time;
-                if let Some(clip) = clip {
-                    time.dashboard = clip.dashboard.map(Unit::get);
-                }
-                (time.launch_beat, time.launch_seconds) = stream.launched();
-                let generator = clip.and_then(|clip| clip.source.generator());
-                if let Some(patch) = clip.and_then(|clip| clip.source.patch()) {
-                    let effects: Vec<&Effect> = clip_effects.iter().chain(layer_effects).collect();
-                    let size = self.composition.resolution();
-                    stream.draw_patch(
-                        &self.fx,
-                        &gpu,
-                        &mut encoder,
-                        patch,
-                        &effects,
-                        time,
-                        &self.transparent,
-                        (size.width, size.height),
-                    );
-                    continue;
-                }
-                match generator {
-                    // A generated clip is drawn at the composition size.
-                    Some(generator) if stream.is_generator() => {
-                        let effects: Vec<&Effect> = std::iter::once(generator)
-                            .chain(clip_effects)
-                            .chain(layer_effects)
-                            .collect();
-                        let size = self.composition.resolution();
-                        stream.generate(
-                            &self.fx,
-                            &gpu,
-                            &mut encoder,
-                            &effects,
-                            time,
-                            &self.transparent,
-                            (size.width, size.height),
-                        );
-                    }
-                    _ => {
-                        let effects: Vec<&Effect> =
-                            clip_effects.iter().chain(layer_effects).collect();
-                        stream.apply_effects(&self.fx, &gpu, &mut encoder, &effects, time);
-                    }
-                }
-            }
-        }
-        // With effects on the composition, the layers are mixed into an
-        // image of their own first.
-        let composition_effects: Vec<&Effect> = self.composition.effects.iter().collect();
-        let resolution = self.program.resolution();
-        let mix = prism_fx::is_active(&composition_effects).then(|| {
-            self.mix
-                .take()
-                .filter(|(size, _)| *size == resolution)
-                .unwrap_or_else(|| (resolution, mix_texture(&gpu.device, resolution)))
-        });
-        let uploaded = Instant::now();
-
-        // Layers to mix, bottom first, with their group.
-        let mut layers = Vec::with_capacity(self.layers.len());
-        for runtime in &self.layers {
-            // An opacity envelope starts with the clip playing on the layer.
-            let (beat, seconds) = runtime
-                .current
-                .as_ref()
-                .map_or((0.0, 0.0), ClipStream::launched);
-            let moment = time.moment().launched_at(beat, seconds);
-            let Some(opacity) = self
-                .composition
-                .effective_opacity_at(runtime.id, moment, time.audio)
-            else {
-                continue;
-            };
-            let Some(layer) = self.composition.layer(runtime.id) else {
-                continue;
-            };
-            if opacity <= 0.0 {
-                continue;
-            }
-            let current = runtime.current.as_ref().and_then(ClipStream::view);
-            let previous = runtime.previous.as_ref().and_then(ClipStream::view);
-            let input = match (current, previous) {
-                (texture, Some(previous)) => LayerInput {
-                    transition: Some(Transition {
-                        previous,
-                        progress: runtime.transition_progress().unwrap_or(1.0),
-                    }),
-                    ..LayerInput::new(
-                        texture.unwrap_or(&self.transparent),
-                        opacity,
-                        layer.blend_mode,
-                    )
-                },
-                (Some(texture), None) => LayerInput::new(texture, opacity, layer.blend_mode),
-                (None, None) => continue,
-            };
-            layers.push((layer.group(), input));
-        }
-        // The layers of each group are mixed into an image of their own,
-        // which goes through the group's effects; their runs stay in one
-        // piece once the hidden layers are left out.
-        let composition = &self.composition;
-        self.groups
-            .retain(|id, mix| composition.group(*id).is_some() && mix.resolution == resolution);
-        let runs: Vec<(Option<GroupId>, std::ops::Range<usize>)> = runs(&layers);
-        for (group, range) in &runs {
-            let Some(settings) = group.and_then(|group| composition.group(group)) else {
-                continue;
-            };
-            let mix = self
-                .groups
-                .entry(settings.id())
-                .or_insert_with(|| GroupMix::new(&gpu.device, resolution));
-            let inputs: Vec<LayerInput<'_>> = layers[range.clone()]
-                .iter()
-                .map(|(_, input)| *input)
-                .collect();
-            mix.compositor
-                .encode(&gpu.device, &gpu.queue, &mut encoder, &inputs, &mix.view);
-            let effects: Vec<&Effect> = settings.effects.iter().collect();
-            mix.effects.apply(
-                &self.fx,
-                &gpu.device,
-                &gpu.queue,
-                &mut encoder,
-                &effects,
-                &mix.view,
-                (resolution.width, resolution.height),
-                time,
-            );
-        }
-        let mut inputs = Vec::with_capacity(layers.len());
-        for (group, range) in runs {
-            let settings = group.and_then(|group| composition.group(group));
-            match settings.zip(group.and_then(|group| self.groups.get(&group))) {
-                Some((settings, mix)) => {
-                    let opacity = settings.opacity.get();
-                    if opacity > 0.0 {
-                        let image = mix.effects.output().unwrap_or(&mix.view);
-                        inputs.push(LayerInput::new(image, opacity, settings.blend_mode));
-                    }
-                }
-                None => inputs.extend(layers[range].iter().map(|(_, input)| *input)),
-            }
-        }
-        let destination = mix.as_ref().map_or(&self.program.view, |(_, view)| view);
-        self.compositor
-            .encode(&gpu.device, &gpu.queue, &mut encoder, &inputs, destination);
-        drop(inputs);
-        if let Some((_, view)) = &mix {
-            // Envelopes of the composition start at the last launch.
+        {
+            let size = self.program.resolution();
             let mut time = time;
-            if let Some((beat, seconds)) = self
-                .layers
-                .iter()
-                .filter_map(|runtime| runtime.current.as_ref().map(ClipStream::launched))
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-            {
-                (time.launch_beat, time.launch_seconds) = (beat, seconds);
+            // The settings that follow the macros read those of the scene
+            // in front.
+            if let Some(scene) = active.last().and_then(|&index| self.scenes.get(index)) {
+                time.dashboard = scene.macros.map(Unit::get);
             }
-            self.composition_effects.apply_into(
+            self.fills.draw(
                 &self.fx,
+                &gpu,
+                &mut encoder,
+                time,
+                &self.transparent,
+                (size.width, size.height),
+            );
+        }
+        let uploaded = Instant::now();
+        if stacked {
+            self.draw_stack(&gpu, &mut encoder, time, &active);
+        } else {
+            // With effects on the composition, the layers are mixed into an
+            // image of their own first.
+            let shown = self.shown.and_then(|index| self.scenes.get(index));
+            let composition_effects: Vec<&Effect> = match shown {
+                Some(scene) => scene.effects.iter().collect(),
+                None => self.composition.effects.iter().collect(),
+            };
+            let resolution = self.program.resolution();
+            let mix = prism_fx::is_active(&composition_effects).then(|| {
+                self.mix
+                    .take()
+                    .filter(|(size, _)| *size == resolution)
+                    .unwrap_or_else(|| (resolution, mix_texture(&gpu.device, resolution)))
+            });
+            // The scene on show, or an empty image.
+            let destination = mix.as_ref().map_or(&self.program.view, |(_, view)| view);
+            let mut layers = Vec::with_capacity(2);
+            let mut fades: Vec<StateFade> = Vec::new();
+            if let Some(scene) = shown {
+                fades = self
+                    .fades
+                    .iter()
+                    .filter(|fade| Some(fade.scene) == self.shown)
+                    .map(|fade| StateFade {
+                        item: fade.item,
+                        from: fade.from,
+                        progress: if scene.transition_ms == 0 {
+                            1.0
+                        } else {
+                            fade.started.elapsed().as_secs_f32() * 1000.0
+                                / scene.transition_ms as f32
+                        },
+                    })
+                    .collect();
+            }
+            if let Some(scene) = shown {
+                let mut opacity = 1.0;
+                if let Some(leaving) = &self.leaving {
+                    layers.push(SceneLayer {
+                        scene: &leaving.scene,
+                        fades: &[],
+                        opacity: 1.0,
+                    });
+                    opacity = leaving.progress();
+                }
+                layers.push(SceneLayer {
+                    scene,
+                    fades: &fades,
+                    opacity,
+                });
+            }
+            self.vector.encode_layers(
                 &gpu.device,
                 &gpu.queue,
                 &mut encoder,
-                &composition_effects,
-                view,
-                (resolution.width, resolution.height),
-                time,
-                &self.program.view,
+                &layers,
+                &self.fills.images(),
+                destination,
+                resolution,
             );
+            drop(layers);
+            if let Some((_, view)) = &mix {
+                // The effects of a scene follow its macros.
+                let mut time = time;
+                if let Some(scene) = shown {
+                    time.dashboard = scene.macros.map(Unit::get);
+                }
+                self.composition_effects.apply_into(
+                    &self.fx,
+                    &gpu.device,
+                    &gpu.queue,
+                    &mut encoder,
+                    &composition_effects,
+                    view,
+                    (resolution.width, resolution.height),
+                    time,
+                    &self.program.view,
+                );
+            }
+            self.mix = mix;
         }
-        self.mix = mix;
         self.draw_screens(&gpu, &mut encoder);
         self.lighting.sample(
             &gpu,
@@ -959,20 +718,6 @@ impl EngineState {
             &self.program.view,
             &self.composition.lighting,
         );
-        if let Some(previews) = &mut self.previews {
-            previews.encode(&self.fx, &gpu, &mut encoder, time, &self.transparent);
-        }
-        if let Some(preview) = &mut self.slot_preview {
-            preview.draw(
-                &self.fx,
-                &gpu,
-                &mut encoder,
-                &self.composition,
-                time,
-                &self.transparent,
-            );
-        }
-        self.update_sounds(elapsed, time);
         gpu.queue.submit([encoder.finish()]);
         self.lighting.send(&gpu, &self.composition.lighting);
         self.watch_gpu(&gpu);
@@ -996,6 +741,174 @@ impl EngineState {
 }
 
 impl EngineState {
+    /// Records the drawing of the scenes `active`, back to front, as layers:
+    /// each is drawn into an image of its own, at its place on the canvas,
+    /// given its effects and clipped to the scene below if it says so, then
+    /// the images are composited into the program with their opacity and
+    /// blend mode.
+    fn draw_stack(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        time: FrameTime,
+        active: &[usize],
+    ) {
+        let resolution = self.program.resolution();
+        let Some(((left, top), _)) = canvas(&self.scenes, active) else {
+            return;
+        };
+        let size = (resolution.width, resolution.height);
+        self.stack.prepare(&gpu.device, resolution, active.len());
+
+        // Each scene into its own image.
+        let fades: Vec<Vec<StateFade>> = active
+            .iter()
+            .map(|&index| {
+                let scene = &self.scenes[index];
+                self.fades
+                    .iter()
+                    .filter(|fade| fade.scene == index)
+                    .map(|fade| StateFade {
+                        item: fade.item,
+                        from: fade.from,
+                        progress: if scene.transition_ms == 0 {
+                            1.0
+                        } else {
+                            fade.started.elapsed().as_secs_f32() * 1000.0
+                                / scene.transition_ms as f32
+                        },
+                    })
+                    .collect()
+            })
+            .collect();
+        let layer_sets: Vec<[SceneLayer<'_>; 1]> = active
+            .iter()
+            .zip(&fades)
+            .map(|(&index, fades)| {
+                [SceneLayer {
+                    scene: &self.scenes[index],
+                    fades,
+                    opacity: 1.0,
+                }]
+            })
+            .collect();
+        let targets: Vec<LayerTarget<'_>> = layer_sets
+            .iter()
+            .zip(active)
+            .zip(&self.stack.slots)
+            .map(|((layers, &index), slot)| {
+                let layer = &self.scenes[index].layer;
+                LayerTarget {
+                    layers,
+                    shift: [(layer.x - left) as f32, (layer.y - top) as f32],
+                    view: &slot.drawn,
+                }
+            })
+            .collect();
+        self.vector.encode_targets(
+            &gpu.device,
+            &gpu.queue,
+            encoder,
+            &targets,
+            &self.fills.images(),
+            resolution,
+        );
+        drop(targets);
+        drop(layer_sets);
+
+        // The effects of each scene, on its own image, and the images the
+        // clipping will need.
+        let mut has_effects = Vec::with_capacity(active.len());
+        for (slot, &index) in self.stack.slots.iter_mut().zip(active) {
+            let scene = &self.scenes[index];
+            let effects: Vec<&Effect> = scene.effects.iter().collect();
+            let any = prism_fx::is_active(&effects);
+            has_effects.push(any);
+            if any {
+                let StackSlot {
+                    drawn,
+                    with_effects,
+                    chain,
+                    ..
+                } = slot;
+                let target =
+                    with_effects.get_or_insert_with(|| mix_texture(&gpu.device, resolution));
+                // The effects of a scene follow its macros.
+                let mut time = time;
+                time.dashboard = scene.macros.map(Unit::get);
+                chain.apply_into(
+                    &self.fx,
+                    &gpu.device,
+                    &gpu.queue,
+                    encoder,
+                    &effects,
+                    drawn,
+                    size,
+                    time,
+                    target,
+                );
+            }
+            if scene.layer.clip {
+                slot.clipped
+                    .get_or_insert_with(|| mix_texture(&gpu.device, resolution));
+            }
+        }
+        let after_effects = |k: usize| -> &wgpu::TextureView {
+            let slot = &self.stack.slots[k];
+            match (&slot.with_effects, has_effects[k]) {
+                (Some(view), true) => view,
+                _ => &slot.drawn,
+            }
+        };
+
+        // Clipping: a scene shows only where the scene below it, the first
+        // one that is not clipped itself, has something drawn.
+        let clip = &*self
+            .clip
+            .get_or_insert_with(|| ClipRenderer::new(&gpu.device));
+        let mut base: Option<usize> = None;
+        let mut finals: Vec<&wgpu::TextureView> = Vec::with_capacity(active.len());
+        for (k, &index) in active.iter().enumerate() {
+            let layer = &self.scenes[index].layer;
+            match (layer.clip, base, &self.stack.slots[k].clipped) {
+                (true, Some(below), Some(target)) => {
+                    clip.encode(
+                        &gpu.device,
+                        encoder,
+                        after_effects(k),
+                        finals[below],
+                        target,
+                    );
+                    finals.push(target);
+                }
+                _ => {
+                    finals.push(after_effects(k));
+                    base = Some(k);
+                }
+            }
+        }
+
+        let inputs: Vec<LayerInput<'_>> = active
+            .iter()
+            .zip(&finals)
+            .map(|(&index, view)| {
+                let layer = &self.scenes[index].layer;
+                LayerInput::new(view, layer.opacity.get(), layer.blend_mode)
+            })
+            .collect();
+        let compositor = self
+            .compositor
+            .get_or_insert_with(|| Compositor::new(&gpu.device, resolution).over_transparent());
+        compositor.resize(resolution);
+        compositor.encode(
+            &gpu.device,
+            &gpu.queue,
+            encoder,
+            &inputs,
+            &self.program.view,
+        );
+    }
+
     /// Records the drawing of the screens of the stage from the program,
     /// after creating, resizing or dropping their images to match it.
     fn draw_screens(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
@@ -1098,16 +1011,6 @@ impl EngineState {
         self.simulation.clone()
     }
 
-    /// The selected cell drawn apart, while asked for.
-    pub fn slot_preview(&self) -> Option<Arc<ProgramOutput>> {
-        self.slot_preview.as_ref().map(SlotPreview::image)
-    }
-
-    /// Previews of the generators, while drawn: see [`crate::preview_rect`].
-    pub fn generator_previews(&self) -> Option<Arc<ProgramOutput>> {
-        self.previews.as_ref().map(GeneratorPreviews::image)
-    }
-
     /// Number of screen images drawn after each frame.
     pub fn screen_count(&self) -> usize {
         self.screens.len()
@@ -1119,38 +1022,7 @@ impl EngineState {
     }
 }
 
-/// Image and tools to mix the layers of one group.
-struct GroupMix {
-    compositor: Compositor,
-    view: wgpu::TextureView,
-    effects: EffectChain,
-    resolution: Resolution,
-}
-
-impl GroupMix {
-    fn new(device: &wgpu::Device, resolution: Resolution) -> Self {
-        Self {
-            compositor: Compositor::new(device, resolution).over_transparent(),
-            view: mix_texture(device, resolution),
-            effects: EffectChain::default(),
-            resolution,
-        }
-    }
-}
-
-/// Runs of neighbouring entries with the same group, as ranges of indices.
-fn runs<T>(entries: &[(Option<GroupId>, T)]) -> Vec<(Option<GroupId>, std::ops::Range<usize>)> {
-    let mut runs: Vec<(Option<GroupId>, std::ops::Range<usize>)> = Vec::new();
-    for (index, (group, _)) in entries.iter().enumerate() {
-        match runs.last_mut() {
-            Some((last, range)) if group.is_some() && last == group => range.end = index + 1,
-            _ => runs.push((*group, index..index + 1)),
-        }
-    }
-    runs
-}
-
-/// Image the layers are mixed into before the effects of the composition.
+/// An image to draw the scene into before its effects.
 fn mix_texture(device: &wgpu::Device, resolution: Resolution) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
@@ -1168,6 +1040,65 @@ fn mix_texture(device: &wgpu::Device, resolution: Resolution) -> wgpu::TextureVi
             view_formats: &[],
         })
         .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// Where the scenes `shown` lie on their shared canvas: the top left corner
+/// of the whole and its size in pixels. `None` when there are none.
+fn canvas(scenes: &[Scene], shown: &[usize]) -> Option<((i32, i32), Resolution)> {
+    let mut rects = shown.iter().filter_map(|&i| scenes.get(i)).map(|scene| {
+        let (x, y) = (i64::from(scene.layer.x), i64::from(scene.layer.y));
+        (
+            x,
+            y,
+            x + i64::from(scene.resolution.width),
+            y + i64::from(scene.resolution.height),
+        )
+    });
+    let first = rects.next()?;
+    let (left, top, right, bottom) = rects.fold(first, |a, b| {
+        (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
+    });
+    let size = Resolution {
+        width: u32::try_from((right - left).clamp(1, 16_384)).unwrap_or(1),
+        height: u32::try_from((bottom - top).clamp(1, 16_384)).unwrap_or(1),
+    };
+    Some(((left as i32, top as i32), size))
+}
+
+/// The images of the scenes drawn one by one, per scene shown.
+#[derive(Default)]
+struct StackImages {
+    resolution: Option<Resolution>,
+    slots: Vec<StackSlot>,
+}
+
+/// The images of one scene shown among others.
+struct StackSlot {
+    /// The scene as drawn.
+    drawn: wgpu::TextureView,
+    /// After the effects of the scene, made when it has some.
+    with_effects: Option<wgpu::TextureView>,
+    /// After clipping, made when the scene is clipped.
+    clipped: Option<wgpu::TextureView>,
+    chain: EffectChain,
+}
+
+impl StackImages {
+    /// Makes sure there are `count` slots of `resolution`.
+    fn prepare(&mut self, device: &wgpu::Device, resolution: Resolution, count: usize) {
+        if self.resolution != Some(resolution) {
+            self.slots.clear();
+            self.resolution = Some(resolution);
+        }
+        while self.slots.len() < count {
+            self.slots.push(StackSlot {
+                drawn: mix_texture(device, resolution),
+                with_effects: None,
+                clipped: None,
+                chain: EffectChain::default(),
+            });
+        }
+    }
 }
 
 impl EngineState {
@@ -1255,7 +1186,8 @@ impl EngineState {
             beat: self.beat,
             worst_gpu_latency_ms: self.gpu_progress.worst_latency_us.load(Ordering::Relaxed) as f64
                 / 1000.0,
-            layers: self.layers.iter().map(LayerRuntime::status).collect(),
+            late_frames: self.fills.late_frames(),
+            source_problems: self.fills.problems(),
         }
     }
 
@@ -1274,8 +1206,6 @@ struct Shared {
     program: Mutex<Arc<ProgramOutput>>,
     screens: Mutex<Vec<(ScreenId, Arc<ProgramOutput>)>>,
     simulation: Mutex<Option<Arc<ProgramOutput>>>,
-    previews: Mutex<Option<Arc<ProgramOutput>>>,
-    slot_preview: Mutex<Option<Arc<ProgramOutput>>>,
 }
 
 /// Handle on the render thread.
@@ -1300,8 +1230,6 @@ impl Engine {
             program: Mutex::new(state.program()),
             screens: Mutex::new(Vec::new()),
             simulation: Mutex::new(None),
-            previews: Mutex::new(None),
-            slot_preview: Mutex::new(None),
         });
         let (commands, receiver) = mpsc::channel();
         let thread_shared = Arc::clone(&shared);
@@ -1333,6 +1261,23 @@ impl Engine {
         self.send(Command::SetComposition(Box::new(composition)));
     }
 
+    /// Replaces the vector scenes of the project.
+    pub fn set_scenes(&self, scenes: Vec<Scene>) {
+        self.send(Command::SetScenes(scenes));
+    }
+
+    /// Shows a vector scene in place of the composition, or the composition
+    /// again for `None`.
+    pub fn show_scene(&self, index: Option<usize>) {
+        self.send(Command::ShowScene(index));
+    }
+
+    /// Shows these scenes too, stacked with the one shown, see
+    /// [`Command::ShowAlso`].
+    pub fn show_also(&self, indices: Vec<usize>) {
+        self.send(Command::ShowAlso(indices));
+    }
+
     /// State after the last frame.
     pub fn status(&self) -> EngineStatus {
         self.shared
@@ -1357,27 +1302,6 @@ impl Engine {
     pub fn simulation_image(&self) -> Option<Arc<ProgramOutput>> {
         self.shared
             .simulation
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    /// The cell selected in the interface, drawn apart from the program
-    /// with its own effects, while [`Command::PreviewSlot`] asks for it.
-    pub fn slot_preview(&self) -> Option<Arc<ProgramOutput>> {
-        self.shared
-            .slot_preview
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    /// Moving previews of every generator, side by side, while
-    /// [`Command::ShowGeneratorPreviews`] asks for them; see
-    /// [`crate::preview_rect`].
-    pub fn generator_previews(&self) -> Option<Arc<ProgramOutput>> {
-        self.shared
-            .previews
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -1463,18 +1387,6 @@ fn run(mut state: EngineState, commands: Receiver<Command>, shared: Arc<Shared>)
             && simulation.as_ref().map(Arc::as_ptr) != state.simulation.as_ref().map(Arc::as_ptr)
         {
             *simulation = state.simulation_image();
-        }
-        if let Ok(mut preview) = shared.slot_preview.try_lock() {
-            let latest = state.slot_preview();
-            if preview.as_ref().map(Arc::as_ptr) != latest.as_ref().map(Arc::as_ptr) {
-                *preview = latest;
-            }
-        }
-        if let Ok(mut previews) = shared.previews.try_lock() {
-            let latest = state.generator_previews();
-            if previews.as_ref().map(Arc::as_ptr) != latest.as_ref().map(Arc::as_ptr) {
-                *previews = latest;
-            }
         }
     }
 }

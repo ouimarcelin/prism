@@ -5,8 +5,45 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 
 ## [Non publié]
 
+### Modifié
+
+- Fenêtres (ADR 0074) : raccourcis groupés par thème, filtrables et mis à jour ; correspondances MIDI en lignes avec « Tout retirer » ; À propos ; panneau des découpes en sections repliables.
+- Panneau États (ADR 0073) : une ligne par état (couleur, nom modifiable sur place, retrait), clic pour l'afficher sur la sélection.
+- Effets de la scène (ADR 0072) : bouton « + » au catalogue, une ligne par effet (nom, réglages, œil, retrait) dans la disposition du panneau Apparence.
+- Apparence (ADR 0071) : blocs Remplissage et Tracé (code hexadécimal et opacité dans une pastille, œil, retrait, type de peinture, épaisseur, tirets, bouts et coins dépliables).
+- Dessins vectoriels (ADR 0070) : coller un SVG du presse-papier (groupes conservés, au milieu de la scène), copier en SVG pour les autres logiciels, importer des fichiers `.svg` (menu Fichier et glisser-déposer) ; Cmd+C, Cmd+X, Cmd+V marchent enfin au clavier.
+- Sortie avancée (ADR 0069) : barre en trois rangées (écrans en pastilles, réglages de l'écran, simulation), options en pastilles à bascule, icônes sur les découpes.
+- Réglages de la scène (ADR 0068) : formats nommés, proportions affichées et verrouillables, cadence en pastilles, fondu, application du format à toutes les scènes.
+- Menu du haut (ADR 0067) : Édition complète (couper, copier, coller, supprimer, tout sélectionner), nouveaux menus Objet (grouper, verrou, masque, ordre) et Affichage (zoom, mode clair), commandes branchées sur les touches du plan de travail et grisées quand elles ne servent pas ; entrées d'action qui ferment le menu ; nom du projet avec point de modifications et état de la sortie à droite.
+- Plan de travail (ADR 0066) : plus de texte au milieu d'une scène vide, couleurs du thème, ombre sous la planche, barre de zoom en bas à droite (réduire, 100 %, agrandir, ajuster).
+- Barre du bas (ADR 0065) : scènes en pastilles avec leur touche et renommage par double-clic, actions et fondu à droite sans largeur codée ; point d'accent sur les macros qui pilotent un réglage, avec leur nombre en infobulle ; transport sur une ligne avec la santé du moteur à droite, les problèmes n'apparaissant que lorsqu'ils ont lieu.
+- Plume unique et barre d'outils (ADR 0064) : un seul outil plume qui ajoute un point en cliquant un segment d'un tracé sélectionné, le supprime en cliquant le point, convertit avec `Alt` et crée un nouveau tracé ailleurs ; curseur et pastille qui annoncent l'action. Outils d'ajout, de suppression et de conversion et touches `+`, `−`, `Maj+C` retirés. Barre de gauche : nouvelles icônes (sélection, sélection directe, plume cohérentes entre elles, rectangle, ellipse), boutons plus grands, infobulles à deux lignes, couleurs du fond et du contour des prochaines formes.
+- Panneau de droite, seconde passe (ADR 0063) : Calques avec mode de fusion et opacité en tête, miniatures des tracés, colonnes œil et cadenas, barre d'actions (grouper, dégrouper, dupliquer, avancer, reculer, supprimer), filtre par nom et hauteur de liste réglable ; Apparence avec résumé, échange fond / contour, bouts, coins et tirets du contour (l'opacité passe dans Calques) ; États en pastilles ; effets de la scène avec œil de pause et corbeille ; nombre d'éléments dans les en-têtes de section.
+- Refonte graphique (ADR 0062) : outils et boutons de la barre de scènes en icônes vectorielles, contrastes de texte conformes à WCAG AA (testés), potards plus lisibles, message de scène vide, taille et zoom du dessin affichés.
+- Panneau de droite façon Illustrator / Photoshop : sections repliables (Calques, Apparence, États, Effets de la scène) avec en-tête pleine largeur, état ouvert/fermé mémorisé, colonne d'étiquettes alignée, largeur bornée entre 260 et 480 points.
+
+### Supprimé
+
+- Modèle de grille (ADR 0061) : colonnes, couches, groupes, clips, crossfader et préréglages retirés de `core`, du rendu, du moteur, du contrôle et de l'interface. Format de projet 3 : les projets v2 s'ouvrent, la grille est ignorée. Cibles MIDI/OSC/repères sur la grille abandonnées ; il reste scènes, effets, tap et resync. Son des médias dans les scènes et macros mappables en MIDI : reportés.
+
 ### Ajouté
 
+- Nouveau logo et nouvel écran de démarrage ; version 1.0.0 (ADR 0078).
+- Clic droit sur une valeur (opacité, épaisseur du contour, opacité d'une couleur, angle d'un dégradé) : « Aléatoire » donne à chaque élément sélectionné sa propre valeur (ADR 0077). Le menu est aussi sur tous les curseurs et les boutons de macros.
+- Les scènes se comportent comme des calques : affichées ensemble côte à côte ou empilées, avec opacité, fusion et écrêtage (ADR 0076).
+- Plusieurs fonds et plusieurs tracés par élément, ordonnés et repliables comme des calques (ADR 0075). Les anciens projets se lisent toujours.
+- Choix d'un générateur dans une grille d'images de tous les générateurs, avec recherche ; la carte sous le pointeur s'anime (ADR 0075).
+- Bascule vers le mode vectoriel (ADR 0060) : « Scène > Réglages… », import de médias en formes remplies, `prism a.mov b.mov` crée une scène par fichier, repères du timecode sur des scènes, touches 1–9 pour rappeler les scènes.
+
+- Barre de scènes (ADR 0059) : ajout, copie, suppression, ordre, nom et durée du fondu ; rappel au clic ou avec les touches 1–9, fondu entre scènes, pilotage par MIDI, OSC (`/prism/scene/<n>`) et repères du timecode.
+- Éditeur vectoriel, états, effets de scène et macros (ADR 0058) : plusieurs états par élément avec fondu, effets sur toute la scène, huit macros par scène qui pilotent les réglages des générateurs et des effets (potards sous le plan de travail), liens aux bandes du son.
+- Éditeur vectoriel, fonds animés (ADR 0057) : fond et contour d'un tracé ou d'un groupe peuvent être un générateur, une caméra ou un fichier ; un flux par source, partagé entre les tracés ; panneau Apparence avec couleur, dégradé, générateur et réglages.
+- Éditeur vectoriel, groupes et calques (ADR 0056) : `Cmd+G` / `Maj+Cmd+G`, ordre `Cmd+]` `Cmd+[`, verrou `Cmd+2`, masque `Cmd+3`, copier-coller, isolation d'un groupe par double-clic et `Échap`, panneau Calques (arbre, œil, cadenas, renommer, glisser-déposer, opacité, mode de fusion).
+- Éditeur vectoriel, plume (ADR 0055) : `P` (clic, glisser, `Alt`, `Maj`, fermeture, reprise d'un tracé ouvert, aperçu du segment), `+`, `-` et `Maj+C`, `Alt+clic` pour convertir un point, `Cmd` pour la sélection directe.
+- Éditeur vectoriel, première partie (ADR 0055) : plan de travail (zoom, déplacement), outils sélection `V`, sélection directe `A`, rectangle `M`, ellipse `L`, main `H`/Espace, zoom `Z` ; déplacer, redimensionner, pivoter, copier avec Alt, cadre de sélection, flèches, suppression ; points et poignées ; annuler/rétablir par geste ; panneau Apparence. Menu Affichage pour revenir à la grille.
+- Rendu des scènes vectorielles (ADR 0054) : le moteur dessine la scène active (couleurs unies et dégradés, contours, groupes, opacité, transformations, anticrénelage) à la place de la grille, et l'application montre la première scène du projet ouvert. Exemples : `demo-scene` (écrit un projet de démonstration) et `vector-png` (dessine une scène en PNG). Les fonds animés, la fusion et les effets suivent.
+- Modèle de scènes vectorielles (ADR 0053) : une scène est un arbre de tracés de Bézier et de groupes, avec états de fond et de contour, huit macros et un fondu ; elle est enregistrée dans le projet (`scenes`). Pas encore visible dans l'application : le rendu et les outils de dessin suivent.
+- Nouvelle disposition de la fenêtre (ADR 0052) : bandeau de macros en haut (les huit curseurs du tableau de bord du clip sélectionné, en potards : glisser, Alt pour affiner, double-clic pour zéro, apprentissage MIDI) ; sortie, calque, générateurs et effets au milieu ; calques et paramètres en bas. La banque devient deux volets ; les réglages et les effets de la sélection sont empilés dans « Paramètre ». Les tailles de volets enregistrées repartent des valeurs par défaut. Recherche et famille tiennent sur une ligne, les aperçus s'adaptent à la largeur du volet, les potards se répartissent sur toute la largeur du bandeau, et l'en-tête de couche tient sur deux lignes (cases de clips moins hautes).
 - Objets 3D (ADR 0051) : chaque écran a un projecteur virtuel (position, visée, champ, décentrement) et des objets (cube, plan ou fichier OBJ) couverts par la composition selon leurs coordonnées de texture, dessinés avec profondeur par-dessus les découpes.
 - Éditeur nodal (ADR 0050) : un clip « patch » est un graphe de générateurs, d'effets et de mélanges câblés jusqu'à une sortie ; onglet « Nodal », bouton « Patch… » d'une case vide.
 - Timeline à points clés (ADR 0049) : onglet « Timeline » ; chaque réglage du clip sélectionné et de sa couche peut devenir une piste de points clés (courbes linéaire, douce, entrée ou sortie lente, palier), en boucle ou une fois, au tempo ou en secondes.
@@ -36,6 +73,8 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Num
 - Fenêtre de démarrage : le logo s'affiche sur fond transparent au centre de l'écran pendant que le moteur démarre ; le GPU ouvert pour elle sert ensuite à l'application. Nouveau logo.
 
 ### Modifié
+
+- Format de projet 2 (ADR 0060) : un projet d'une version plus ancienne est refusé avec un message clair, sans conversion. Le mode vectoriel est le seul mode de la fenêtre.
 
 - Fenêtre de démarrage : nouvelle image (`assets/splash.svg`, rendue en PNG de 2048 px par `scripts/svg-to-png.swift`), fenêtre de 640 points.
 - Menus Sortie, Contrôle et Audio : cocher une case ou choisir une option (Art-Net, sACN…) ne les ferme plus ; un clic dehors ou une action les ferme.

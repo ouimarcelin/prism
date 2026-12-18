@@ -6,12 +6,21 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Clip, Composition, Slot, Stage};
+use crate::vector::Scene;
+use crate::{Composition, Stage};
 
 /// Version of the project file format written by this build.
 ///
 /// Increase it on every incompatible change, and keep reading older versions.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 3;
+
+/// Oldest version of a *project* this build opens. Version 1 projects were
+/// made of a grid of clips and have no vector scenes: they are refused with
+/// a clear message rather than opened half-way. Version 2 files still hold
+/// the grid next to their scenes: it is ignored when reading, and gone at
+/// the next save. Stage files did not change and keep reading every
+/// version.
+pub const OLDEST_PROJECT_VERSION: u32 = 2;
 
 /// File extension of project files.
 pub const FILE_EXTENSION: &str = "prism";
@@ -40,6 +49,15 @@ pub enum ProjectError {
     /// The file has no `format_version` field.
     #[error("project file has no format version")]
     MissingVersion,
+    /// The file is a project from before the vector mode.
+    #[error(
+        "ce projet date d'avant le mode vectoriel (format {found}) : Prism ne sait plus l'ouvrir. \
+         Recréez-le dans l'éditeur vectoriel ; vos fichiers vidéo, eux, ne sont pas touchés"
+    )]
+    BeforeVectors {
+        /// Version found in the file.
+        found: u64,
+    },
     /// The file was written by a newer version of Prism.
     #[error("project format version {found} is newer than supported version {supported}")]
     UnsupportedVersion {
@@ -50,11 +68,11 @@ pub enum ProjectError {
     },
 }
 
-/// A clip whose media file cannot be found.
+/// A media file of a scene that cannot be found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MissingMedia {
-    /// Slot of the clip.
-    pub slot: Slot,
+    /// Place of the scene in the scene bar.
+    pub scene: usize,
     /// Path that does not exist.
     pub path: PathBuf,
 }
@@ -64,6 +82,8 @@ pub struct MissingMedia {
 pub struct Project {
     /// The composition of the project.
     pub composition: Composition,
+    /// Vector scenes of the project, in the order of the scene bar.
+    pub scenes: Vec<Scene>,
 }
 
 #[derive(Serialize)]
@@ -71,17 +91,24 @@ struct DocumentOut<'a> {
     format_version: u32,
     generator: &'a str,
     composition: &'a Composition,
+    #[serde(skip_serializing_if = "<[Scene]>::is_empty")]
+    scenes: &'a [Scene],
 }
 
 #[derive(Deserialize)]
 struct DocumentIn {
     composition: Composition,
+    #[serde(default)]
+    scenes: Vec<Scene>,
 }
 
 impl Project {
     /// Creates a project around a composition.
     pub fn new(composition: Composition) -> Self {
-        Self { composition }
+        Self {
+            composition,
+            scenes: Vec::new(),
+        }
     }
 
     /// Serializes the project to pretty-printed JSON. Media and effect file
@@ -90,9 +117,6 @@ impl Project {
     pub fn to_json(&self, base_dir: Option<&Path>) -> Result<String, ProjectError> {
         let mut composition = self.composition.clone();
         if let Some(base) = base_dir {
-            for clip in composition.clips_mut() {
-                map_media_path(clip, |path| relativize(path, base));
-            }
             for effect in composition.all_effects_mut() {
                 if let Some(file) = &mut effect.file {
                     *file = relativize(file, base);
@@ -104,10 +128,17 @@ impl Project {
                 }
             }
         }
+        let mut scenes = self.scenes.clone();
+        if let Some(base) = base_dir {
+            for scene in &mut scenes {
+                scene.map_paths(&|path| relativize(path, base));
+            }
+        }
         let document = DocumentOut {
             format_version: FORMAT_VERSION,
             generator: GENERATOR,
             composition: &composition,
+            scenes: &scenes,
         };
         Ok(serde_json::to_string_pretty(&document)?)
     }
@@ -126,11 +157,14 @@ impl Project {
                 supported: FORMAT_VERSION,
             });
         }
-        let mut composition = serde_json::from_value::<DocumentIn>(value)?.composition;
+        if version < u64::from(OLDEST_PROJECT_VERSION) {
+            return Err(ProjectError::BeforeVectors { found: version });
+        }
+        let DocumentIn {
+            mut composition,
+            mut scenes,
+        } = serde_json::from_value::<DocumentIn>(value)?;
         if let Some(base) = base_dir {
-            for clip in composition.clips_mut() {
-                map_media_path(clip, |path| resolve(path, base));
-            }
             for effect in composition.all_effects_mut() {
                 if let Some(file) = &mut effect.file {
                     *file = resolve(file, base);
@@ -142,7 +176,15 @@ impl Project {
                 }
             }
         }
-        Ok(Self { composition })
+        if let Some(base) = base_dir {
+            for scene in &mut scenes {
+                scene.map_paths(&|path| resolve(path, base));
+            }
+        }
+        Ok(Self {
+            composition,
+            scenes,
+        })
     }
 
     /// Writes the project to a file. The write is atomic: on failure, an
@@ -163,19 +205,28 @@ impl Project {
         Self::from_json(&json, path.parent())
     }
 
-    /// Clips whose media file does not exist, in grid order.
+    /// The scene at `index` of the scene bar.
+    pub fn scene(&self, index: usize) -> Option<&Scene> {
+        self.scenes.get(index)
+    }
+
+    /// Media files of the scenes that do not exist, in scene order.
     pub fn missing_media(&self) -> Vec<MissingMedia> {
-        self.composition
-            .clips()
-            .filter_map(|(slot, clip)| {
-                let path = clip.source.path()?;
+        let mut missing = Vec::new();
+        for (scene, content) in self.scenes.iter().enumerate() {
+            for source in content.sources() {
+                let Some(path) = source.path() else { continue };
                 let exists = path.try_exists().unwrap_or(false);
-                (!exists).then(|| MissingMedia {
-                    slot,
+                let found = MissingMedia {
+                    scene,
                     path: path.to_path_buf(),
-                })
-            })
-            .collect()
+                };
+                if !exists && !missing.contains(&found) {
+                    missing.push(found);
+                }
+            }
+        }
+        missing
     }
 }
 
@@ -227,12 +278,6 @@ pub fn load_stage(path: impl AsRef<Path>) -> Result<Stage, ProjectError> {
     let value: serde_json::Value = serde_json::from_str(&json)?;
     check_version(&value)?;
     Ok(serde_json::from_value::<StageIn>(value)?.stage)
-}
-
-fn map_media_path(clip: &mut Clip, f: impl Fn(&Path) -> PathBuf) {
-    if let Some(path) = clip.source.path_mut() {
-        *path = f(path);
-    }
 }
 
 /// Path relative to `base` when `path` is absolute and inside `base`,

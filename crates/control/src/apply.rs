@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use prism_core::{Composition, ControlSource, ControlTarget, Effect, EffectOwner, Mapping, Unit};
+use prism_core::{Composition, ControlSource, ControlTarget, Effect, EffectOwner, Mapping};
 
 use crate::ControlMessage;
 
@@ -16,6 +16,8 @@ pub enum Outcome {
     Tap,
     /// Start a bar.
     Resync,
+    /// Show the vector scene at this place in the scene bar.
+    ShowScene(usize),
 }
 
 /// Applies controller messages to a composition. Remembers which buttons
@@ -72,10 +74,6 @@ fn effect_mut(
 ) -> Option<&mut Effect> {
     match owner {
         EffectOwner::Composition => composition.effects.get_mut(index),
-        EffectOwner::Layer { layer } => composition.layer_mut(layer)?.effects.get_mut(index),
-        EffectOwner::Group { group } => composition.group_mut(group)?.effects.get_mut(index),
-        EffectOwner::Clip { slot } => composition.clip_mut(slot)?.effects.get_mut(index),
-        EffectOwner::Generator { slot } => composition.clip_mut(slot)?.source.generator_mut(),
     }
 }
 
@@ -86,31 +84,7 @@ fn apply_target(
 ) -> Option<Outcome> {
     let changed = Some(Outcome::Changed);
     match target {
-        ControlTarget::Clip { slot } => composition.trigger_clip(*slot).ok().and(changed),
-        ControlTarget::Column { column } => composition.trigger_column(*column).ok().and(changed),
-        ControlTarget::LayerOpacity { layer } => {
-            composition.layer_mut(*layer)?.opacity = Unit::new(value);
-            changed
-        }
-        ControlTarget::LayerBypass { layer } => {
-            let layer = composition.layer_mut(*layer)?;
-            layer.bypass = !layer.bypass;
-            changed
-        }
-        ControlTarget::LayerSolo { layer } => {
-            let layer = composition.layer_mut(*layer)?;
-            layer.solo = !layer.solo;
-            changed
-        }
-        ControlTarget::LayerStop { layer } => composition.stop_layer(*layer).ok().and(changed),
-        ControlTarget::Crossfader => {
-            composition.crossfader.position = Unit::new(value);
-            changed
-        }
-        ControlTarget::Dashboard { slot, slider } => {
-            *composition.clip_mut(*slot)?.dashboard.get_mut(*slider)? = Unit::new(value);
-            changed
-        }
+        ControlTarget::Scene { index } => Some(Outcome::ShowScene(*index)),
         ControlTarget::EffectParam {
             owner,
             index,
@@ -132,10 +106,6 @@ fn apply_target(
         }
         ControlTarget::Tap => Some(Outcome::Tap),
         ControlTarget::Resync => Some(Outcome::Resync),
-        ControlTarget::StopAll => {
-            composition.stop_all();
-            changed
-        }
     }
 }
 
@@ -151,7 +121,6 @@ pub fn learn(composition: &mut Composition, source: ControlSource, target: Contr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use prism_core::{Clip, Slot};
 
     fn note(note: u8, pressed: bool) -> ControlMessage {
         ControlMessage {
@@ -170,50 +139,73 @@ mod tests {
     }
 
     #[test]
-    fn buttons_act_once_per_press_faders_follow() {
+    fn a_scene_button_asks_for_its_scene_once_per_press() {
         let mut comp = Composition::default();
-        let layer = comp.layers()[0].id();
-        let slot = Slot::new(layer, comp.columns()[0].id());
-        comp.set_clip(slot, Some(Clip::from_file("/a.mov")))
-            .unwrap();
         learn(
             &mut comp,
-            note(36, true).source,
-            ControlTarget::Clip { slot },
+            note(40, true).source,
+            ControlTarget::Scene { index: 4 },
         );
+        let mut controls = Controls::default();
+        assert_eq!(
+            controls.apply(&mut comp, &note(40, true)),
+            vec![Outcome::ShowScene(4)]
+        );
+        assert!(
+            controls.apply(&mut comp, &note(40, true)).is_empty(),
+            "held"
+        );
+        assert!(
+            controls.apply(&mut comp, &note(40, false)).is_empty(),
+            "released"
+        );
+        assert_eq!(
+            controls.apply(&mut comp, &note(40, true)),
+            vec![Outcome::ShowScene(4)]
+        );
+    }
+
+    #[test]
+    fn buttons_act_once_per_press_faders_follow() {
+        let mut comp = Composition::default();
+        comp.effects.push(Effect::new("blur"));
         learn(
             &mut comp,
             control(1, 0.0).source,
-            ControlTarget::LayerOpacity { layer },
+            ControlTarget::EffectParam {
+                owner: EffectOwner::Composition,
+                index: 0,
+                param: "radius".into(),
+            },
         );
         learn(
             &mut comp,
             control(2, 0.0).source,
-            ControlTarget::LayerBypass { layer },
+            ControlTarget::EffectBypass {
+                owner: EffectOwner::Composition,
+                index: 0,
+            },
         );
         learn(&mut comp, note(40, true).source, ControlTarget::Tap);
         let mut controls = Controls::default();
 
+        // A fader follows every value.
         assert_eq!(
-            controls.apply(&mut comp, &note(36, true)),
+            controls.apply(&mut comp, &control(1, 0.25)),
             [Outcome::Changed]
         );
         assert_eq!(
-            comp.active_clip(layer).map(|(column, _)| column),
-            Some(slot.column)
+            controls.apply(&mut comp, &control(1, 0.5)),
+            [Outcome::Changed]
         );
-        assert!(controls.apply(&mut comp, &note(36, false)).is_empty());
-
-        controls.apply(&mut comp, &control(1, 0.25));
-        assert_eq!(comp.layer(layer).unwrap().opacity.get(), 0.25);
 
         // A control change used as a button: one switch per press.
         controls.apply(&mut comp, &control(2, 1.0));
         controls.apply(&mut comp, &control(2, 1.0));
-        assert!(comp.layer(layer).unwrap().bypass);
+        assert!(comp.effects[0].bypass);
         controls.apply(&mut comp, &control(2, 0.0));
         controls.apply(&mut comp, &control(2, 1.0));
-        assert!(!comp.layer(layer).unwrap().bypass);
+        assert!(!comp.effects[0].bypass);
 
         assert_eq!(controls.apply(&mut comp, &note(40, true)), [Outcome::Tap]);
         // Not mapped.

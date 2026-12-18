@@ -1,7 +1,7 @@
 //! A clip playing on a layer: its decoding worker, frame cache, playhead and
 //! layer texture.
 
-use prism_core::{Effect, MediaSource, Playback, Slot};
+use prism_core::{Effect, MediaSource, Playback};
 use prism_fx::{EffectChain, EffectRenderer, FrameTime};
 use prism_media::{Frame, MediaInfo};
 use prism_render::{FrameUploader, Gpu, VideoTexture, wgpu};
@@ -9,8 +9,6 @@ use prism_render::{FrameUploader, Gpu, VideoTexture, wgpu};
 use crate::live::Live;
 use crate::playhead::{MediaTiming, Playhead};
 use crate::random::Random;
-use crate::sound::ClipSound;
-use crate::status::ClipState;
 use crate::worker::{Event, Worker, error_chain};
 
 /// Ticks of playback decoded ahead of the playhead.
@@ -59,8 +57,6 @@ struct SyphonInput {
 }
 
 pub(crate) struct ClipStream {
-    slot: Slot,
-    source: MediaSource,
     playback: Playback,
     worker: Option<Worker>,
     phase: Phase,
@@ -79,24 +75,14 @@ pub(crate) struct ClipStream {
     late_frames: u64,
     frame_errors: u64,
     pending_seek: Option<(f64, bool)>,
-    /// Whether a timecode holds the playhead.
-    chasing: bool,
     /// Beat position and seconds of the engine when the clip was launched.
     launched: (f64, f64),
-    sound: Option<ClipSound>,
-    /// Position at the last sound update, to follow scratching.
-    sound_position: Option<f64>,
 }
 
 impl ClipStream {
-    /// Starts decoding `source` for the clip in `slot`, launched at
-    /// `launched` (beat position and seconds of the engine).
-    pub(crate) fn open(
-        slot: Slot,
-        source: MediaSource,
-        playback: Playback,
-        launched: (f64, f64),
-    ) -> Self {
+    /// Starts decoding `source`, launched at `launched` (beat position and
+    /// seconds of the engine).
+    pub(crate) fn open(source: MediaSource, playback: Playback, launched: (f64, f64)) -> Self {
         let (worker, phase) = if source.generator().is_some() || source.patch().is_some() {
             (None, Phase::Generating)
         } else if let MediaSource::Camera { id, .. } = &source {
@@ -142,8 +128,6 @@ impl ClipStream {
             }
         };
         Self {
-            slot,
-            source,
             playback,
             worker,
             phase,
@@ -157,64 +141,8 @@ impl ClipStream {
             late_frames: 0,
             frame_errors: 0,
             pending_seek: None,
-            chasing: false,
             launched,
-            sound: None,
-            sound_position: None,
         }
-    }
-
-    /// Plays the sound of the clip's file through `mixer`, as voice `id`.
-    /// Generated clips and clips already sounding are left as they are.
-    pub(crate) fn enable_sound(
-        &mut self,
-        id: u64,
-        mixer: &std::sync::mpsc::Sender<prism_audio::VoiceCommand>,
-    ) {
-        if self.sound.is_some() || self.is_generator() {
-            return;
-        }
-        if let Some(path) = self.source.path() {
-            self.sound = Some(ClipSound::start(path.to_path_buf(), id, mixer.clone()));
-        }
-    }
-
-    /// Stops the sound of the clip.
-    pub(crate) fn disable_sound(&mut self) {
-        self.sound = None;
-        self.sound_position = None;
-    }
-
-    /// Tells the mixer where the clip is after `elapsed` seconds, at volume
-    /// `gain`. Paused, finished and random clips are silent; a held clip
-    /// (scratching) sounds at the speed it is moved.
-    pub(crate) fn update_sound(&mut self, elapsed: f64, gain: f32) {
-        let Some(sound) = &mut self.sound else {
-            return;
-        };
-        let Phase::Ready { playhead, .. } = &self.phase else {
-            return;
-        };
-        let position = playhead.position();
-        let previous = self.sound_position.replace(position);
-        let rate = if playhead.is_held() {
-            match previous {
-                Some(previous) if elapsed > 0.0 => {
-                    ((position - previous) / elapsed).clamp(-4.0, 4.0)
-                }
-                _ => 0.0,
-            }
-        } else if playhead.is_finished() {
-            0.0
-        } else {
-            match self.playback.direction {
-                prism_core::Direction::Forward | prism_core::Direction::Backward => {
-                    playhead.travel() * f64::from(self.playback.effective_speed())
-                }
-                prism_core::Direction::Paused | prism_core::Direction::Random => 0.0,
-            }
-        };
-        sound.update(position, rate, gain);
     }
 
     /// Beat position and seconds of the engine at the last launch.
@@ -222,29 +150,9 @@ impl ClipStream {
         self.launched
     }
 
-    pub(crate) fn slot(&self) -> Slot {
-        self.slot
-    }
-
-    /// Whether the stream plays this source in this slot. A generator whose
-    /// settings changed still counts as the same: its settings are read at
-    /// every frame.
-    pub(crate) fn plays(&self, slot: Slot, source: &MediaSource) -> bool {
-        self.slot == slot && self.source.same_media(source)
-    }
-
     /// Whether the clip is drawn by a generator.
     pub(crate) fn is_generator(&self) -> bool {
         matches!(self.phase, Phase::Generating)
-    }
-
-    /// Whether a frame is on screen.
-    pub(crate) fn has_frame(&self) -> bool {
-        self.shown.is_some() || (self.is_generator() && self.view().is_some())
-    }
-
-    pub(crate) fn has_failed(&self) -> bool {
-        matches!(self.phase, Phase::Failed(_))
     }
 
     /// Image of the clip, once a frame is uploaded: the layer texture after
@@ -339,92 +247,6 @@ impl ClipStream {
             size,
             time,
         );
-    }
-
-    /// Records `effects` applied to the frame on screen.
-    pub(crate) fn apply_effects(
-        &mut self,
-        renderer: &EffectRenderer,
-        gpu: &Gpu,
-        encoder: &mut wgpu::CommandEncoder,
-        effects: &[&Effect],
-        time: FrameTime,
-    ) {
-        let Some((view, size)) = self.source_image() else {
-            return;
-        };
-        // The chain keeps its own images: the borrow of the source ends
-        // with this call.
-        let view = view.clone();
-        self.effects.apply(
-            renderer,
-            &gpu.device,
-            &gpu.queue,
-            encoder,
-            effects,
-            &view,
-            size,
-            time,
-        );
-    }
-
-    /// Updates the playback settings, from the composition.
-    pub(crate) fn set_playback(&mut self, playback: &Playback) {
-        if &self.playback != playback {
-            self.playback = playback.clone();
-        }
-    }
-
-    /// Restarts the clip from the beginning of its played range.
-    pub(crate) fn restart(&mut self, launched: (f64, f64)) {
-        self.launched = launched;
-        if let Phase::Ready {
-            timing, playhead, ..
-        } = &mut self.phase
-        {
-            *playhead = Playhead::new(&self.playback, *timing);
-        }
-    }
-
-    /// Moves the playhead; `hold` keeps it there until [`Self::release`].
-    pub(crate) fn seek(&mut self, position: f64, hold: bool) {
-        match &mut self.phase {
-            Phase::Ready {
-                timing, playhead, ..
-            } => {
-                playhead.seek(position, &self.playback, *timing);
-                playhead.set_held(hold);
-            }
-            Phase::Opening => self.pending_seek = Some((position, hold)),
-            _ => {}
-        }
-    }
-
-    /// Puts the playhead where a timecode says, and holds it there until
-    /// the next frame.
-    pub(crate) fn chase(&mut self, position: f64) {
-        self.chasing = true;
-        self.seek(position, true);
-    }
-
-    /// Lets a playhead held by a timecode move again.
-    pub(crate) fn stop_chasing(&mut self) {
-        if std::mem::take(&mut self.chasing) {
-            self.release();
-        }
-    }
-
-    /// Lets a held playhead move again.
-    pub(crate) fn release(&mut self) {
-        match &mut self.phase {
-            Phase::Ready { playhead, .. } => playhead.set_held(false),
-            Phase::Opening => {
-                if let Some((_, hold)) = &mut self.pending_seek {
-                    *hold = false;
-                }
-            }
-            _ => {}
-        }
     }
 
     /// Takes the events sent by the worker.
@@ -677,72 +499,31 @@ impl ClipStream {
         }
     }
 
-    /// Playback state, for the interface.
-    pub(crate) fn state(&self) -> ClipState {
+    /// Why the source cannot play, if it cannot.
+    pub(crate) fn problem(&self) -> Option<String> {
         match &self.phase {
-            Phase::Opening => ClipState::Loading,
-            Phase::Failed(message) => ClipState::Error(message.clone()),
-            Phase::Ready { playhead, .. } if playhead.is_finished() => ClipState::Finished,
-            Phase::Ready { .. } if self.shown.is_none() => ClipState::Loading,
-            Phase::Ready { .. } => ClipState::Playing,
-            Phase::Generating if self.has_frame() => ClipState::Playing,
-            Phase::Generating => ClipState::Loading,
-            Phase::Live(_) if self.shown.is_some() => ClipState::Playing,
-            Phase::Live(_) => ClipState::Loading,
+            Phase::Failed(message) => Some(message.clone()),
             #[cfg(target_os = "macos")]
-            Phase::Syphon(input) if input.client.is_none() => ClipState::Error(format!(
+            Phase::Syphon(input) if input.client.is_none() => Some(format!(
                 "serveur Syphon « {} » de {} absent : en attente",
                 input.name, input.app
             )),
-            #[cfg(target_os = "macos")]
-            Phase::Syphon(_) if self.shown.is_some() => ClipState::Playing,
-            #[cfg(target_os = "macos")]
-            Phase::Syphon(_) => ClipState::Loading,
             #[cfg(feature = "ndi")]
-            Phase::Ndi { receiver, .. } if self.shown.is_some() && receiver.is_connected() => {
-                ClipState::Playing
-            }
-            #[cfg(feature = "ndi")]
-            Phase::Ndi { name, .. } => {
-                ClipState::Error(format!("source NDI « {name} » absente : en attente"))
+            Phase::Ndi { receiver, name } if !(self.shown.is_some() && receiver.is_connected()) => {
+                Some(format!("source NDI « {name} » absente : en attente"))
             }
             #[cfg(target_os = "windows")]
-            Phase::Spout { receiver, .. } if self.shown.is_some() && receiver.is_connected() => {
-                ClipState::Playing
+            Phase::Spout { receiver, name }
+                if !(self.shown.is_some() && receiver.is_connected()) =>
+            {
+                Some(format!("émetteur Spout « {name} » absent : en attente"))
             }
-            #[cfg(target_os = "windows")]
-            Phase::Spout { name, .. } => {
-                ClipState::Error(format!("émetteur Spout « {name} » absent : en attente"))
-            }
-        }
-    }
-
-    /// Position in seconds and media duration, once the file is open.
-    pub(crate) fn timing(&self) -> Option<(f64, f64, usize)> {
-        match &self.phase {
-            Phase::Ready {
-                track,
-                timing,
-                playhead,
-            } => Some((playhead.position(), timing.duration, track.frame_count())),
             _ => None,
         }
     }
 
-    pub(crate) fn shown_frame(&self) -> Option<usize> {
-        self.shown
-    }
-
     pub(crate) fn late_frames(&self) -> u64 {
         self.late_frames
-    }
-
-    pub(crate) fn frame_errors(&self) -> u64 {
-        self.frame_errors
-    }
-
-    pub(crate) fn is_held(&self) -> bool {
-        matches!(&self.phase, Phase::Ready { playhead, .. } if playhead.is_held())
     }
 }
 

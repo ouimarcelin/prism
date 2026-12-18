@@ -323,35 +323,39 @@ impl ControlPanel {
     }
 
     fn stage_screens(&mut self, ui: &mut egui::Ui, frame: &StageFrame<'_>) {
+        use crate::scene_settings::{choice, toggle};
+        use crate::vector::icons::{Glyph, icon_button};
+        let palette = theme::palette(ui);
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        // Row 1: the screens, as chips, and the stage file.
         ui.horizontal_wrapped(|ui| {
             let stage = &self.document.composition().stage;
-            ui.label(RichText::new("Écran").semibold());
-            let current = self
-                .stage
-                .screen
-                .and_then(|id| stage.screen(id))
-                .map_or_else(|| "aucun".to_owned(), |screen| screen.name.clone());
             let ids: Vec<(ScreenId, String)> = stage
                 .screens()
                 .iter()
                 .map(|screen| (screen.id(), screen.name.clone()))
                 .collect();
-            egui::ComboBox::from_id_salt("stage screen")
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    for (id, name) in ids {
-                        ui.selectable_value(&mut self.stage.screen, Some(id), name);
-                    }
-                });
+            if ids.is_empty() {
+                ui.label(RichText::new("Aucun écran").color(palette.text_tertiary));
+            }
+            for (id, name) in ids {
+                if choice(ui, &name, self.stage.screen == Some(id)).clicked() {
+                    self.stage.screen = Some(id);
+                    self.stage.slice = None;
+                }
+            }
             let display = frame
                 .displays
                 .iter()
                 .find(|display| !display.primary)
                 .or(frame.displays.first());
-            if ui
-                .button("+ Écran")
-                .on_hover_text("Un écran de la taille d'un écran du système, montrant toute la composition")
-                .clicked()
+            if icon_button(
+                ui,
+                Glyph::Plus,
+                "Ajouter un écran de la taille d'un écran du système, montrant toute la composition",
+                true,
+            )
+            .clicked()
             {
                 let count = self.document.composition().stage.screens().len();
                 let (width, height) = display.map_or((1920, 1080), |display| {
@@ -363,32 +367,42 @@ impl ControlPanel {
                     self.stage.slice = None;
                 }
             }
-            if ui
-                .button("Importer…")
-                .on_hover_text("Remplace les écrans et découpes par ceux d'un fichier de scène (Cmd+Z pour revenir)")
-                .clicked()
-            {
-                self.import_stage();
-            }
-            if ui
-                .add_enabled(
-                    !self.document.composition().stage.is_empty(),
-                    egui::Button::new("Exporter…"),
-                )
-                .on_hover_text("Les écrans et découpes dans un fichier, pour les reprendre dans un autre projet (même salle)")
-                .clicked()
-            {
-                self.export_stage();
-            }
-            let Some(id) = self.stage.screen else {
-                return;
-            };
-            ui.separator();
-            let stage = &mut self.document.composition_mut().stage;
-            let Some(screen) = stage.screen_mut(id) else {
-                return;
-            };
-            ui.add(egui::TextEdit::singleline(&mut screen.name).desired_width(120.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        !self.document.composition().stage.is_empty(),
+                        egui::Button::new("Exporter…"),
+                    )
+                    .on_hover_text("Les écrans et découpes dans un fichier, pour les reprendre dans un autre projet (même salle)")
+                    .clicked()
+                {
+                    self.export_stage();
+                }
+                if ui
+                    .button("Importer…")
+                    .on_hover_text("Remplace les écrans et découpes par ceux d'un fichier de scène (Cmd+Z pour revenir)")
+                    .clicked()
+                {
+                    self.import_stage();
+                }
+            });
+        });
+        let Some(id) = self.stage.screen else {
+            return;
+        };
+        let stage = &mut self.document.composition_mut().stage;
+        let Some(screen) = stage.screen_mut(id) else {
+            return;
+        };
+        ui.add_space(2.0);
+        // Row 2: the selected screen.
+        let mut remove = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut screen.name)
+                    .desired_width(120.0)
+                    .hint_text("Nom"),
+            );
             let (mut width, mut height) = screen.size();
             let mut resized = ui
                 .add(
@@ -408,7 +422,7 @@ impl ControlPanel {
             if resized {
                 let _ = screen.set_size(width, height);
             }
-            ui.label("sur");
+            ui.label(RichText::new("sur").color(palette.text_tertiary));
             let shown = screen
                 .display
                 .clone()
@@ -437,28 +451,38 @@ impl ControlPanel {
                 })
                 .response
                 .on_hover_text("La sortie plein écran ouverte sur cet écran du système montre cet écran de la scène");
-            ui.checkbox(&mut screen.flip.horizontal, "Miroir H")
+            ui.separator();
+            toggle(ui, "Miroir H", &mut screen.flip.horizontal)
                 .on_hover_text("Tout l'écran retourné de gauche à droite : projection par l'arrière");
-            ui.checkbox(&mut screen.flip.vertical, "Miroir V")
+            toggle(ui, "Miroir V", &mut screen.flip.vertical)
                 .on_hover_text("Tout l'écran retourné de haut en bas ; avec « Miroir H » : projecteur accroché à l'envers");
             if cfg!(target_os = "macos") {
-                ui.checkbox(&mut screen.syphon, "Syphon")
+                toggle(ui, "Syphon", &mut screen.syphon)
                     .on_hover_text("L'image de cet écran publiée sur Syphon sous « Prism – » et son nom, pour un autre logiciel du Mac");
             } else if cfg!(target_os = "windows") {
-                ui.checkbox(&mut screen.syphon, "Spout")
+                toggle(ui, "Spout", &mut screen.syphon)
                     .on_hover_text("L'image de cet écran publiée sur Spout sous « Prism – » et son nom, pour un autre logiciel du PC");
             }
-            ui.checkbox(&mut screen.test_pattern, "Mire")
+            toggle(ui, "Mire", &mut screen.test_pattern)
                 .on_hover_text("Les découpes montrent une grille au lieu de la composition, pour aligner les projecteurs");
-            if ui.button("Supprimer l'écran").clicked() {
-                stage.remove_screen(id);
-                self.stage.screen = None;
-            }
-            ui.separator();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icon_button(ui, Glyph::Trash, "Supprimer l'écran", true).clicked() {
+                    remove = true;
+                }
+            });
+        });
+        if remove {
+            stage.remove_screen(id);
+            self.stage.screen = None;
+            return;
+        }
+        ui.add_space(2.0);
+        // Row 3: several screens side by side, as projectors on a wall.
+        ui.horizontal_wrapped(|ui| {
             let simulation = &mut stage.simulation;
-            ui.checkbox(&mut simulation.enabled, "Simulation")
+            toggle(ui, "Simulation", &mut simulation.enabled)
                 .on_hover_text("Les écrans côte à côte, leur lumière additionnée là où ils se recouvrent, comme des projecteurs sur un mur : pour régler le fondu des bords sans projecteur");
-            ui.label("recouvrement")
+            ui.label(RichText::new("recouvrement").color(palette.text_tertiary))
                 .on_hover_text("Largeur commune à deux écrans voisins, pour la simulation et « Répartir »");
             ui.add(
                 egui::DragValue::new(&mut simulation.overlap)
@@ -466,7 +490,7 @@ impl ControlPanel {
                     .suffix(" px"),
             );
             if simulation.enabled {
-                ui.label("gamma");
+                ui.label(RichText::new("gamma").color(palette.text_tertiary));
                 ui.add(egui::DragValue::new(&mut simulation.gamma).range(1.0..=3.0).speed(0.01));
             }
             if stage.screens().len() > 1
@@ -537,7 +561,14 @@ impl ControlPanel {
         let resolution = self.document.composition().resolution();
         ui.horizontal(|ui| {
             ui.label(RichText::new("Découpes").semibold());
-            if ui.button("+ Découpe").clicked() {
+            if crate::vector::icons::icon_button(
+                ui,
+                crate::vector::icons::Glyph::Plus,
+                "Ajouter une découpe",
+                true,
+            )
+            .clicked()
+            {
                 let stage = &mut self.document.composition_mut().stage;
                 let count = stage
                     .screen(screen_id)
@@ -562,21 +593,34 @@ impl ControlPanel {
                     self.stage.slice = Some(slice.id());
                     self.stage.point = None;
                 }
-                if ui
-                    .add_enabled(index + 1 < count, egui::Button::new("⬆").small())
-                    .on_hover_text("Au-dessus")
-                    .clicked()
+                if crate::vector::icons::icon_button(
+                    ui,
+                    crate::vector::icons::Glyph::Up,
+                    "Au-dessus",
+                    index + 1 < count,
+                )
+                .clicked()
                 {
                     swap = Some((index, index + 1));
                 }
-                if ui
-                    .add_enabled(index > 0, egui::Button::new("⬇").small())
-                    .on_hover_text("En dessous")
-                    .clicked()
+                if crate::vector::icons::icon_button(
+                    ui,
+                    crate::vector::icons::Glyph::Down,
+                    "En dessous",
+                    index > 0,
+                )
+                .clicked()
                 {
                     swap = Some((index, index - 1));
                 }
-                if ui.small_button("×").on_hover_text("Supprimer").clicked() {
+                if crate::vector::icons::icon_button(
+                    ui,
+                    crate::vector::icons::Glyph::Trash,
+                    "Supprimer la découpe",
+                    true,
+                )
+                .clicked()
+                {
                     remove = Some(slice.id());
                 }
             });
@@ -595,124 +639,132 @@ impl ControlPanel {
         else {
             return;
         };
-        ui.separator();
-        ui.add(egui::TextEdit::singleline(&mut slice.name));
-        ui.label(RichText::new("Entrée (pixels de la composition)").weak());
-        let (comp_width, comp_height) = (resolution.width as f32, resolution.height as f32);
-        let mut area = [
-            slice.input.x * comp_width,
-            slice.input.y * comp_height,
-            slice.input.width * comp_width,
-            slice.input.height * comp_height,
-        ];
-        let mut changed = false;
-        egui::Grid::new("slice input")
-            .num_columns(4)
-            .show(ui, |ui| {
-                for (label, value, limit) in [
-                    ("x", 0, comp_width),
-                    ("y", 1, comp_height),
-                    ("l", 2, comp_width),
-                    ("h", 3, comp_height),
-                ] {
-                    ui.label(label);
-                    changed |= ui
-                        .add(
-                            egui::DragValue::new(&mut area[value])
-                                .range(0.0..=limit)
-                                .max_decimals(0),
-                        )
-                        .changed();
-                    if value == 1 {
+        ui.add_space(theme::SPACE_2);
+        ui.add_sized(
+            [ui.available_width(), theme::CONTROL_HEIGHT],
+            egui::TextEdit::singleline(&mut slice.name).hint_text("Nom"),
+        );
+        use crate::vector::section::section;
+        ui.add_space(theme::SPACE_2);
+        section(ui, "slice-input", "Entrée", true, |ui| {
+            ui.label(RichText::new("En pixels de la composition").weak());
+            let (comp_width, comp_height) = (resolution.width as f32, resolution.height as f32);
+            let mut area = [
+                slice.input.x * comp_width,
+                slice.input.y * comp_height,
+                slice.input.width * comp_width,
+                slice.input.height * comp_height,
+            ];
+            let mut changed = false;
+            egui::Grid::new("slice input")
+                .num_columns(4)
+                .show(ui, |ui| {
+                    for (label, value, limit) in [
+                        ("x", 0, comp_width),
+                        ("y", 1, comp_height),
+                        ("l", 2, comp_width),
+                        ("h", 3, comp_height),
+                    ] {
+                        ui.label(label);
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut area[value])
+                                    .range(0.0..=limit)
+                                    .max_decimals(0),
+                            )
+                            .changed();
+                        if value == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            if changed {
+                let width = (area[2] / comp_width).max(MIN_SIZE);
+                let height = (area[3] / comp_height).max(MIN_SIZE);
+                slice.input = Area {
+                    x: (area[0] / comp_width).clamp(0.0, 1.0 - width),
+                    y: (area[1] / comp_height).clamp(0.0, 1.0 - height),
+                    width: width.min(1.0),
+                    height: height.min(1.0),
+                };
+            }
+            ui.horizontal(|ui| {
+                ui.label("Rotation");
+                ui.add(
+                    Slider::new(&mut slice.rotation, -180.0..=180.0)
+                        .suffix("°")
+                        .max_decimals(1)
+                        .snaps([-90.0, 90.0]),
+                );
+            });
+            ui.horizontal(|ui| {
+                crate::scene_settings::toggle(ui, "Miroir H", &mut slice.flip.horizontal);
+                crate::scene_settings::toggle(ui, "Miroir V", &mut slice.flip.vertical);
+            });
+        });
+        section(ui, "slice-output", "Sortie", true, |ui| {
+            ui.label(RichText::new("En pixels de l'écran").weak())
+            .on_hover_text("Flèches : déplacer d'un pixel le dernier point touché sur l'écran (Maj : 10 pixels)");
+            let (width, height) = (screen_size.0 as f32, screen_size.1 as f32);
+            egui::Grid::new("slice output")
+                .num_columns(3)
+                .show(ui, |ui| {
+                    for (corner, name) in ["haut gauche", "haut droite", "bas droite", "bas gauche"]
+                        .iter()
+                        .enumerate()
+                    {
+                        let point = &mut slice.output.0[corner];
+                        let (mut x, mut y) = (point.x * width, point.y * height);
+                        ui.label(*name);
+                        if ui
+                            .add(egui::DragValue::new(&mut x).max_decimals(0))
+                            .changed()
+                        {
+                            point.x = x / width;
+                        }
+                        if ui
+                            .add(egui::DragValue::new(&mut y).max_decimals(0))
+                            .changed()
+                        {
+                            point.y = y / height;
+                        }
                         ui.end_row();
                     }
-                }
-            });
-        if changed {
-            let width = (area[2] / comp_width).max(MIN_SIZE);
-            let height = (area[3] / comp_height).max(MIN_SIZE);
-            slice.input = Area {
-                x: (area[0] / comp_width).clamp(0.0, 1.0 - width),
-                y: (area[1] / comp_height).clamp(0.0, 1.0 - height),
-                width: width.min(1.0),
-                height: height.min(1.0),
-            };
-        }
-        ui.horizontal(|ui| {
-            ui.label("Rotation");
-            ui.add(
-                Slider::new(&mut slice.rotation, -180.0..=180.0)
-                    .suffix("°")
-                    .max_decimals(1)
-                    .snaps([-90.0, 90.0]),
-            );
-        });
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut slice.flip.horizontal, "Miroir horizontal");
-            ui.checkbox(&mut slice.flip.vertical, "vertical");
-        });
-        ui.label(RichText::new("Sortie (pixels de l'écran)").weak())
-            .on_hover_text("Flèches : déplacer d'un pixel le dernier point touché sur l'écran (Maj : 10 pixels)");
-        let (width, height) = (screen_size.0 as f32, screen_size.1 as f32);
-        egui::Grid::new("slice output")
-            .num_columns(3)
-            .show(ui, |ui| {
-                for (corner, name) in ["haut gauche", "haut droite", "bas droite", "bas gauche"]
-                    .iter()
-                    .enumerate()
+                });
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button("Plein écran")
+                    .on_hover_text("La découpe couvre tout l'écran")
+                    .clicked()
                 {
-                    let point = &mut slice.output.0[corner];
-                    let (mut x, mut y) = (point.x * width, point.y * height);
-                    ui.label(*name);
-                    if ui
-                        .add(egui::DragValue::new(&mut x).max_decimals(0))
-                        .changed()
-                    {
-                        point.x = x / width;
-                    }
-                    if ui
-                        .add(egui::DragValue::new(&mut y).max_decimals(0))
-                        .changed()
-                    {
-                        point.y = y / height;
-                    }
-                    ui.end_row();
+                    slice.output = Quad::FULL;
+                }
+                if ui
+                    .button("Comme l'entrée")
+                    .on_hover_text("La découpe garde sa place et sa taille dans l'image")
+                    .clicked()
+                {
+                    slice.output = Quad::from_area(slice.input);
                 }
             });
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button("Plein écran")
-                .on_hover_text("La découpe couvre tout l'écran")
-                .clicked()
-            {
-                slice.output = Quad::FULL;
-            }
-            if ui
-                .button("Comme l'entrée")
-                .on_hover_text("La découpe garde sa place et sa taille dans l'image")
-                .clicked()
-            {
-                slice.output = Quad::from_area(slice.input);
+            if slice.warp.is_some() {
+                ui.label(
+                    RichText::new("La grille de déformation remplace ces coins.")
+                        .weak()
+                        .italics(),
+                );
             }
         });
-        if slice.warp.is_some() {
-            ui.label(
-                RichText::new("La grille de déformation remplace ces coins.")
-                    .weak()
-                    .italics(),
-            );
-        }
-        ui.separator();
-        ui.label(RichText::new("Déformation").semibold());
-        let mode = match &slice.warp {
-            None => 0,
-            Some(warp) if warp.curve == WarpCurve::Linear => 1,
-            Some(warp) if warp.curve == WarpCurve::Smooth => 2,
-            Some(_) => 3,
-        };
-        let names = ["Aucune", "Grille droite", "Grille lissée", "Bézier"];
-        let mut chosen = mode;
-        egui::ComboBox::from_id_salt("slice warp")
+        section(ui, "slice-warp", "Déformation", true, |ui| {
+            let mode = match &slice.warp {
+                None => 0,
+                Some(warp) if warp.curve == WarpCurve::Linear => 1,
+                Some(warp) if warp.curve == WarpCurve::Smooth => 2,
+                Some(_) => 3,
+            };
+            let names = ["Aucune", "Grille droite", "Grille lissée", "Bézier"];
+            let mut chosen = mode;
+            egui::ComboBox::from_id_salt("slice warp")
             .selected_text(names[mode])
             .show_ui(ui, |ui| {
                 for (index, name) in names.iter().enumerate() {
@@ -721,63 +773,64 @@ impl ControlPanel {
             })
             .response
             .on_hover_text("Une grille de points posée sur la découpe : déplacer un point déforme l'image autour de lui ; « lissée » fait passer des courbes par les points ; « Bézier » ajoute à chaque point des poignées qui courbent l'image à la main");
-        if chosen != mode {
-            slice.warp = match chosen {
-                0 => None,
-                _ => {
-                    let mut warp = slice
-                        .warp
-                        .take()
-                        .unwrap_or_else(|| Warp::from_quad(&slice.output, 4, 4));
-                    warp.curve = match chosen {
-                        1 => WarpCurve::Linear,
-                        2 => WarpCurve::Smooth,
-                        _ => {
-                            // Handles on the shape as drawn so far.
-                            warp.ensure_handles();
-                            WarpCurve::Bezier
-                        }
-                    };
-                    Some(warp)
-                }
-            };
-        }
-        if let Some(warp) = &mut slice.warp {
-            let (mut columns, mut rows) = warp.cells();
-            let mut resized = false;
-            ui.horizontal(|ui| {
-                ui.label("Cellules");
-                resized |= ui
-                    .add(egui::DragValue::new(&mut columns).range(1..=MAX_WARP_CELLS))
-                    .changed();
-                ui.label("×");
-                resized |= ui
-                    .add(egui::DragValue::new(&mut rows).range(1..=MAX_WARP_CELLS))
-                    .changed();
-            });
-            if resized {
-                *warp = warp.resized(columns, rows);
+            if chosen != mode {
+                slice.warp = match chosen {
+                    0 => None,
+                    _ => {
+                        let mut warp = slice
+                            .warp
+                            .take()
+                            .unwrap_or_else(|| Warp::from_quad(&slice.output, 4, 4));
+                        warp.curve = match chosen {
+                            1 => WarpCurve::Linear,
+                            2 => WarpCurve::Smooth,
+                            _ => {
+                                // Handles on the shape as drawn so far.
+                                warp.ensure_handles();
+                                WarpCurve::Bezier
+                            }
+                        };
+                        Some(warp)
+                    }
+                };
             }
-            if ui
-                .button("Réinitialiser la grille")
-                .on_hover_text(
-                    "Les points reprennent leur place sur les quatre coins de la découpe",
-                )
-                .clicked()
-            {
-                let curve = warp.curve;
-                *warp = Warp::from_quad(&slice.output, columns, rows);
-                warp.curve = curve;
-                if curve == WarpCurve::Bezier {
-                    warp.ensure_handles();
+            if let Some(warp) = &mut slice.warp {
+                let (mut columns, mut rows) = warp.cells();
+                let mut resized = false;
+                ui.horizontal(|ui| {
+                    ui.label("Cellules");
+                    resized |= ui
+                        .add(egui::DragValue::new(&mut columns).range(1..=MAX_WARP_CELLS))
+                        .changed();
+                    ui.label("×");
+                    resized |= ui
+                        .add(egui::DragValue::new(&mut rows).range(1..=MAX_WARP_CELLS))
+                        .changed();
+                });
+                if resized {
+                    *warp = warp.resized(columns, rows);
+                }
+                if ui
+                    .button("Réinitialiser la grille")
+                    .on_hover_text(
+                        "Les points reprennent leur place sur les quatre coins de la découpe",
+                    )
+                    .clicked()
+                {
+                    let curve = warp.curve;
+                    *warp = Warp::from_quad(&slice.output, columns, rows);
+                    warp.curve = curve;
+                    if curve == WarpCurve::Bezier {
+                        warp.ensure_handles();
+                    }
                 }
             }
-        }
-        ui.separator();
-        ui.label(RichText::new("Fondu des bords").semibold())
+        });
+        section(ui, "slice-blend", "Fondu des bords", true, |ui| {
+            ui.label(RichText::new("Là où deux projecteurs se recouvrent").weak())
             .on_hover_text("Là où l'image de deux projecteurs se recouvre, chacun s'assombrit vers son bord pour que la somme reste égale");
-        let blend = &mut slice.blend;
-        egui::Grid::new("slice blend").num_columns(2).show(ui, |ui| {
+            let blend = &mut slice.blend;
+            egui::Grid::new("slice blend").num_columns(2).show(ui, |ui| {
             for (name, value) in [
                 ("Gauche", &mut blend.left),
                 ("Droite", &mut blend.right),
@@ -807,36 +860,37 @@ impl ControlPanel {
                 .on_hover_text("Relève le noir hors des zones de fondu, pour qu'il égale le noir plus clair du recouvrement (deux projecteurs) ; régler sur une image noire");
             ui.end_row();
         });
-        ui.separator();
-        let mut masked = slice.mask.is_some();
-        if ui
-            .checkbox(&mut masked, RichText::new("Masque").semibold())
-            .on_hover_text("Un polygone sur l'écran : la découpe ne se montre qu'à l'intérieur")
-            .changed()
-        {
-            slice.mask = masked.then(|| Mask::inside(&outline(slice)));
-        }
-        if let Some(mask) = &mut slice.mask {
-            ui.checkbox(&mut mask.inverted, "Inversé")
-                .on_hover_text("La découpe se montre à l'extérieur du polygone");
-            ui.horizontal(|ui| {
-                ui.label("Bord adouci");
-                ui.add(Slider::new(&mut mask.feather, 0.0..=200.0).suffix(" px"));
-            });
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        mask.points.len() < MAX_MASK_POINTS,
-                        egui::Button::new("+ Point"),
-                    )
-                    .on_hover_text("Un point au milieu du plus long côté")
-                    .clicked()
-                {
-                    mask.split_longest_edge();
-                }
-                ui.label(RichText::new("clic droit sur un point : le retirer").weak());
-            });
-        }
+        });
+        section(ui, "slice-mask", "Masque", false, |ui| {
+            let mut masked = slice.mask.is_some();
+            if crate::scene_settings::toggle(ui, "Activer le masque", &mut masked)
+                .on_hover_text("Un polygone sur l'écran : la découpe ne se montre qu'à l'intérieur")
+                .changed()
+            {
+                slice.mask = masked.then(|| Mask::inside(&outline(slice)));
+            }
+            if let Some(mask) = &mut slice.mask {
+                crate::scene_settings::toggle(ui, "Inversé", &mut mask.inverted)
+                    .on_hover_text("La découpe se montre à l'extérieur du polygone");
+                ui.horizontal(|ui| {
+                    ui.label("Bord adouci");
+                    ui.add(Slider::new(&mut mask.feather, 0.0..=200.0).suffix(" px"));
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            mask.points.len() < MAX_MASK_POINTS,
+                            egui::Button::new("+ Point"),
+                        )
+                        .on_hover_text("Un point au milieu du plus long côté")
+                        .clicked()
+                    {
+                        mask.split_longest_edge();
+                    }
+                    ui.label(RichText::new("clic droit sur un point : le retirer").weak());
+                });
+            }
+        });
     }
 
     fn stage_views(&mut self, ui: &mut egui::Ui, frame: &StageFrame<'_>) {

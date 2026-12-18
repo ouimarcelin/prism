@@ -46,6 +46,7 @@ pub(crate) struct Slider<'a> {
     text: Option<WidgetText>,
     snaps: Vec<f64>,
     origin: Option<f64>,
+    default: Option<f64>,
 }
 
 impl<'a> Slider<'a> {
@@ -72,6 +73,7 @@ impl<'a> Slider<'a> {
             text: None,
             snaps: Vec::new(),
             origin: None,
+            default: None,
         };
         if min < 0.0 && max > 0.0 {
             slider.origin(0.0)
@@ -80,9 +82,10 @@ impl<'a> Slider<'a> {
         }
     }
 
-    /// Whether the value box is shown after the track.
-    pub(crate) fn show_value(mut self, show: bool) -> Self {
-        self.show_value = show;
+    /// The value the "Valeur par défaut" entry of the right click menu
+    /// puts back.
+    pub(crate) fn default_value(mut self, value: f64) -> Self {
+        self.default = Some(value);
         self
     }
 
@@ -95,19 +98,6 @@ impl<'a> Slider<'a> {
     /// Most decimals shown in the value box.
     pub(crate) fn max_decimals(mut self, decimals: usize) -> Self {
         self.max_decimals = Some(decimals);
-        self
-    }
-
-    /// Spreads the values along the track by their logarithm: as much room
-    /// from 0.1 to 1 as from 1 to 10.
-    pub(crate) fn logarithmic(mut self, logarithmic: bool) -> Self {
-        self.logarithmic = logarithmic;
-        self
-    }
-
-    /// Label after the value box.
-    pub(crate) fn text(mut self, text: impl Into<WidgetText>) -> Self {
-        self.text = Some(text.into());
         self
     }
 
@@ -188,7 +178,9 @@ impl<'a> Slider<'a> {
 
         let old = (self.get_set)(None);
         let mut value = old;
-        if let Some(pointer) = response.interact_pointer_pos() {
+        // A right click opens the menu of the random value: it moves nothing.
+        let right = crate::random::right_gesture(ui, rect);
+        if let Some(pointer) = response.interact_pointer_pos().filter(|_| !right) {
             let fraction = remap_clamp(pointer.x, span.min..=span.max, 0.0..=1.0);
             value = self.value_at(f64::from(fraction));
             if !ui.input(|input| input.modifiers.alt) {
@@ -217,7 +209,20 @@ impl<'a> Slider<'a> {
                 value += f64::from(steps) * step;
             }
         }
-        let value = self.clamp(value);
+        let mut value = self.clamp(value);
+        match crate::random::value_menu(&response, self.default.is_some()) {
+            crate::random::Picked::Random if crate::random::per_item(ui.ctx()) => {
+                // For the items of a selection, each its own: the caller draws.
+                crate::random::mark_drawn(ui.ctx(), response.id);
+            }
+            crate::random::Picked::Random => {
+                value = self.clamp(self.value_at(f64::from(crate::random::Dice::new().unit())));
+            }
+            crate::random::Picked::Default => {
+                value = self.clamp(self.default.unwrap_or(old));
+            }
+            crate::random::Picked::Nothing => {}
+        }
         if value != old {
             (self.get_set)(Some(value));
             response.mark_changed();
@@ -342,17 +347,6 @@ mod tests {
     }
 
     #[test]
-    fn logarithmic_track_round_trips() {
-        let mut speed = 1.0_f32;
-        let slider = Slider::new(&mut speed, 0.0..=10.0).logarithmic(true);
-        assert_eq!(slider.value_at(0.0), 0.0);
-        assert!((slider.value_at(1.0) - 10.0).abs() < 1e-9);
-        let middle = slider.fraction(1.0);
-        assert!((slider.value_at(middle) - 1.0).abs() < 1e-9);
-        assert!(middle > 0.5, "1 × is past the middle of 0 to 10 ×");
-    }
-
-    #[test]
     fn integers_are_rounded() {
         let mut count = 3_i32;
         let mut slider = Slider::new(&mut count, 0..=10);
@@ -360,5 +354,28 @@ mod tests {
         (slider.get_set)(Some(7.4));
         drop(slider);
         assert_eq!(count, 7);
+    }
+
+    #[test]
+    fn a_right_click_offers_a_random_value_within_the_range_and_moves_nothing() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let mut value = 10.0_f32;
+        let mut harness = Harness::new_ui(|ui| {
+            crate::theme::apply_theme(ui.ctx());
+            ui.add(Slider::new(&mut value, 10.0..=20.0));
+        });
+        harness.run_steps(2);
+        harness
+            .get_all_by_role(egui::accesskit::Role::Slider)
+            .next()
+            .unwrap()
+            .click_secondary();
+        harness.run_steps(3);
+        harness.get_by_label("Aléatoire").click();
+        harness.run_steps(3);
+        drop(harness);
+        assert!((10.0..=20.0).contains(&value), "{value}");
+        assert_ne!(value, 10.0, "a value was drawn");
     }
 }

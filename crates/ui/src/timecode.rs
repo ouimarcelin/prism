@@ -9,24 +9,13 @@ use crate::panel::{Action, ControlPanel};
 
 impl ControlPanel {
     /// Follows the timecode received (`None` while none runs): the cues it
-    /// passes launch their columns or clips.
+    /// passes show their scenes.
     pub fn follow_timecode(&mut self, timecode: Option<Timecode>) -> Vec<Action> {
         let previous = self.timecode_seconds;
         self.timecode_seconds = timecode.map(|timecode| timecode.seconds());
         if let Some(timecode) = timecode {
             self.timecode_seen = Some(timecode);
         }
-        // The engine follows it too, for the clips set on the timecode.
-        let followed = self
-            .timecode_seconds
-            .filter(|_| self.document.composition().timeline.enabled);
-        if followed.is_some() || self.timecode_sent {
-            self.actions
-                .push(Action::Engine(prism_engine::Command::Timecode(
-                    followed.map(|seconds| (seconds, std::time::Instant::now())),
-                )));
-        }
-        self.timecode_sent = followed.is_some();
         let (Some(from), Some(to)) = (previous, self.timecode_seconds) else {
             return std::mem::take(&mut self.actions);
         };
@@ -38,20 +27,10 @@ impl ControlPanel {
         if passed.is_empty() {
             return std::mem::take(&mut self.actions);
         }
-        let before = self.document.composition().clone();
-        let composition = self.document.composition_mut();
         for cue in passed {
-            match cue.target {
-                CueTarget::Column { column } => {
-                    let _ = composition.trigger_column(column);
-                }
-                CueTarget::Clip { slot } => {
-                    let _ = composition.trigger_clip(slot);
-                }
-                CueTarget::StopAll => composition.stop_all(),
-            }
+            let CueTarget::Scene { index } = cue.target;
+            self.recall_scene_by_control(index);
         }
-        self.document.commit_live(&before);
         std::mem::take(&mut self.actions)
     }
 
@@ -66,14 +45,12 @@ impl ControlPanel {
         let mut open = self.dialogs.timecode;
         let rate = self.timecode_rate();
         let now = self.timecode_seconds;
-        let columns: Vec<_> = self
+        let scene_names: Vec<String> = self
             .document
-            .composition()
-            .columns()
+            .scenes()
             .iter()
-            .map(|column| (column.id(), column.name.clone()))
+            .map(|scene| scene.name.clone())
             .collect();
-        let selected = self.selected;
         egui::Window::new("Timecode")
             .open(&mut open)
             .resizable(true)
@@ -116,32 +93,21 @@ impl ControlPanel {
                         } else if !response.has_focus() {
                             ui.data_mut(|data| data.remove::<String>(id));
                         }
-                        let label = match cue.target {
-                            CueTarget::Column { column } => columns
-                                .iter()
-                                .find(|(id, _)| *id == column)
-                                .map_or_else(|| "colonne retirée".to_owned(), |(_, name)| name.clone()),
-                            CueTarget::Clip { .. } => "Clip".to_owned(),
-                            CueTarget::StopAll => "Tout arrêter".to_owned(),
-                        };
+                        let CueTarget::Scene { index: shown } = cue.target;
+                        let label = scene_names.get(shown).map_or_else(
+                            || format!("Scène {} (absente)", shown + 1),
+                            |name| format!("Scène {} : {name}", shown + 1),
+                        );
                         egui::ComboBox::from_id_salt(("cue target", index))
                             .selected_text(label)
                             .show_ui(ui, |ui| {
-                                for (column, name) in &columns {
+                                for (at, name) in scene_names.iter().enumerate() {
                                     ui.selectable_value(
                                         &mut cue.target,
-                                        CueTarget::Column { column: *column },
-                                        name,
+                                        CueTarget::Scene { index: at },
+                                        format!("Scène {} : {name}", at + 1),
                                     );
                                 }
-                                if let Some(slot) = selected {
-                                    ui.selectable_value(
-                                        &mut cue.target,
-                                        CueTarget::Clip { slot },
-                                        "Clip sélectionné",
-                                    );
-                                }
-                                ui.selectable_value(&mut cue.target, CueTarget::StopAll, "Tout arrêter");
                             });
                         if ui.small_button("×").on_hover_text("Retirer").clicked() {
                             removed = Some(index);
@@ -154,12 +120,10 @@ impl ControlPanel {
                 }
                 if ui
                     .button("+ Repère")
-                    .on_hover_text("Au timecode reçu, ou à 00:00:00:00 ; lance la première colonne, à changer")
+                    .on_hover_text("Au timecode reçu, ou à 00:00:00:00 ; rappelle la première scène, à changer")
                     .clicked()
                 {
-                    let target = columns
-                        .first()
-                        .map_or(CueTarget::StopAll, |(column, _)| CueTarget::Column { column: *column });
+                    let target = CueTarget::Scene { index: 0 };
                     timeline.cues.push(Cue {
                         at: now.unwrap_or(0.0),
                         target,

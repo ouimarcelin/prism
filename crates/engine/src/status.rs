@@ -1,51 +1,5 @@
 //! State of the engine, published for the interface after every frame.
 
-use prism_core::{LayerId, Slot};
-
-/// Playback state of the clip of a layer.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum ClipState {
-    /// No clip on the layer.
-    #[default]
-    Idle,
-    /// The file is opening or the first frame is decoding.
-    Loading,
-    /// Frames are on screen.
-    Playing,
-    /// A clip played once reached its end and holds its last frame.
-    Finished,
-    /// The clip cannot play.
-    Error(String),
-}
-
-/// State of one layer.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct LayerStatus {
-    /// Layer described.
-    pub layer: Option<LayerId>,
-    /// Slot of the clip playing, if any.
-    pub slot: Option<Slot>,
-    /// Playback state of that clip.
-    pub state: ClipState,
-    /// Playhead position, in seconds from the start of the media.
-    pub position: f64,
-    /// Media duration, in seconds.
-    pub duration: f64,
-    /// Frame on screen.
-    pub frame: Option<usize>,
-    /// Number of frames of the media.
-    pub frame_count: usize,
-    /// Whether the playhead is held (scratching).
-    pub held: bool,
-    /// Progress of a fade between two clips, if one is running.
-    pub transition: Option<f32>,
-    /// Frames shown late since the clip started: the wanted frame was not
-    /// decoded in time and the previous one stayed on screen.
-    pub late_frames: u64,
-    /// Frames that failed to decode since the clip started.
-    pub frame_errors: u64,
-}
-
 /// Time the render thread spent on each step of one frame, in milliseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FrameSteps {
@@ -129,8 +83,13 @@ pub struct EngineStatus {
     /// GPU work was seen finished, in milliseconds, after the first two
     /// seconds. About one frame period when the GPU keeps up.
     pub worst_gpu_latency_ms: f64,
-    /// Layers, bottom to top.
-    pub layers: Vec<LayerStatus>,
+    /// Frames the media of the scene on show showed late since the start:
+    /// the wanted frame was not decoded in time and the previous one stayed
+    /// on screen.
+    pub late_frames: u64,
+    /// Why media of the scene on show cannot play: a file that does not
+    /// open, a device that is gone.
+    pub source_problems: Vec<String>,
     /// Why the DMX of the fixtures is not sent, if it is not.
     pub dmx_error: Option<String>,
     /// DMX universes sent, counted.

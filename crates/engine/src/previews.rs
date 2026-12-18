@@ -1,201 +1,178 @@
-//! Moving previews of every generator, then of every effect (on a moving
-//! picture), side by side in one image, drawn while the interface shows
-//! them.
+//! Small pictures of every generator, for the interface to choose from.
+//!
+//! The first call to [`generator_previews`] starts a thread of its own: it
+//! opens a GPU, draws each generator of the catalog once, at its default
+//! settings, and keeps the pictures as they come. The interface reads them
+//! at each frame and shows the ones that are ready.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
-use prism_core::{Effect, Resolution};
-use prism_fx::{CATALOG, EffectChain, EffectRenderer, FrameTime, GENERATORS, find_generator};
-use prism_render::{Gpu, WORKING_FORMAT, wgpu};
+use prism_core::Effect;
+use prism_fx::{EffectChain, EffectRenderer, FrameTime, GENERATORS};
+use prism_render::wgpu;
+use prism_render::{Gpu, WORKING_FORMAT, pixels_texture, read_texture};
 
-use crate::engine::ProgramOutput;
+/// Width and height of a picture, in pixels.
+pub const PREVIEW_SIZE: (u32, u32) = (128, 72);
 
-/// Size of one preview, in pixels.
-pub const PREVIEW_TILE: (u32, u32) = (192, 108);
-/// Previews per row of the image; generators in the order of
-/// [`GENERATORS`], then effects in the order of [`CATALOG`].
-pub const PREVIEW_COLUMNS: u32 = 8;
+/// Where in its animation a generator is drawn, in seconds: far enough in
+/// for the ones that grow from nothing to show something.
+const PREVIEW_TIME: f64 = 3.0;
 
-fn preview_count() -> u32 {
-    (GENERATORS.len() + CATALOG.len()) as u32
+/// Pictures per generator: the still, then the moments after it.
+pub const PREVIEW_FRAMES: usize = 16;
+
+/// Seconds of the animation between two pictures.
+pub const PREVIEW_STEP: f64 = 0.125;
+
+/// The picture of one generator.
+#[derive(Clone, Debug)]
+pub struct GeneratorPreview {
+    /// Kind of the generator, as in the catalog.
+    pub kind: &'static str,
+    /// Width and height in pixels.
+    pub size: (u32, u32),
+    /// The still picture: pixels row by row from the top, 8-bit RGBA, over
+    /// black. The first of `frames`.
+    pub rgba: Vec<u8>,
+    /// The picture then the moments that follow it, [`PREVIEW_STEP`]
+    /// seconds apart, for showing the generator move.
+    pub frames: Vec<Vec<u8>>,
 }
 
-/// Where the preview of the effect at `index` of [`CATALOG`] sits in the
-/// image, in texture coordinates (left, top, right, bottom).
-pub fn effect_preview_rect(index: usize) -> [f32; 4] {
-    preview_rect(GENERATORS.len() + index)
+#[derive(Default)]
+struct Shared {
+    done: Mutex<Vec<Arc<GeneratorPreview>>>,
+    finished: Mutex<bool>,
 }
 
-/// Where the preview of the generator at `index` of [`GENERATORS`] sits in
-/// the image, in texture coordinates (left, top, right, bottom).
-pub fn preview_rect(index: usize) -> [f32; 4] {
-    let rows = preview_count().div_ceil(PREVIEW_COLUMNS);
-    let column = index as u32 % PREVIEW_COLUMNS;
-    let row = index as u32 / PREVIEW_COLUMNS;
-    let (width, height) = (PREVIEW_COLUMNS as f32, rows as f32);
-    [
-        column as f32 / width,
-        row as f32 / height,
-        (column + 1) as f32 / width,
-        (row + 1) as f32 / height,
-    ]
+static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
+
+/// The pictures drawn so far, in the order of the catalog, and whether the
+/// last one is in. Starts drawing them on the first call. When no GPU can be
+/// opened, the list stays empty and the answer is "finished".
+pub fn generator_previews() -> (Vec<Arc<GeneratorPreview>>, bool) {
+    let shared = SHARED.get_or_init(|| {
+        let shared = Arc::new(Shared::default());
+        let worker = Arc::clone(&shared);
+        let started = std::thread::Builder::new()
+            .name("generator previews".into())
+            .spawn(move || {
+                draw_all(&worker);
+                if let Ok(mut finished) = worker.finished.lock() {
+                    *finished = true;
+                }
+            });
+        if started.is_err()
+            && let Ok(mut finished) = shared.finished.lock()
+        {
+            *finished = true;
+        }
+        shared
+    });
+    let done = shared.done.lock().map(|d| d.clone()).unwrap_or_default();
+    let finished = shared.finished.lock().map(|f| *f).unwrap_or(true);
+    (done, finished)
 }
 
-/// The previews and what draws them: one chain per generator, so that
-/// generators with memory keep theirs.
-pub(crate) struct GeneratorPreviews {
-    image: Arc<ProgramOutput>,
-    tile: wgpu::Texture,
-    tile_view: wgpu::TextureView,
-    /// Generators, then effects.
-    generators: Vec<Effect>,
-    chains: Vec<EffectChain>,
-    /// The moving picture effects are shown on, and what draws it.
-    picture: Effect,
-    picture_chain: EffectChain,
-    picture_view: wgpu::TextureView,
-    /// Engine time when the previews started, as a launch.
-    launched: (f64, f64),
-    /// Frames drawn; previews move at half the frame rate, to spare the GPU.
-    frames: u64,
-}
-
-impl GeneratorPreviews {
-    pub(crate) fn new(device: &wgpu::Device, launched: (f64, f64)) -> Self {
-        let rows = preview_count().div_ceil(PREVIEW_COLUMNS);
-        let image = Arc::new(ProgramOutput::new(
-            device,
-            Resolution {
-                width: PREVIEW_TILE.0 * PREVIEW_COLUMNS,
-                height: PREVIEW_TILE.1 * rows,
-            },
-        ));
-        let tile = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("generator preview"),
-            size: wgpu::Extent3d {
-                width: PREVIEW_TILE.0,
-                height: PREVIEW_TILE.1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: WORKING_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let tile_view = tile.create_view(&wgpu::TextureViewDescriptor::default());
-        let picture_view = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("effect preview picture"),
-                size: wgpu::Extent3d {
-                    width: PREVIEW_TILE.0,
-                    height: PREVIEW_TILE.1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: WORKING_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        // A slow, colourful picture: a plasma through the rainbow palette.
-        let mut picture =
-            find_generator("plasma").map_or_else(|| Effect::new("plasma"), |info| info.create());
-        picture.set_param("palette", 1.0);
-        picture.set_param("speed", 0.3);
-        let effects = GENERATORS.iter().chain(CATALOG);
-        Self {
-            image,
-            tile,
-            tile_view,
-            generators: effects.clone().map(|info| info.create()).collect(),
-            chains: effects.map(|_| EffectChain::default()).collect(),
-            picture,
-            picture_chain: EffectChain::default(),
-            picture_view,
-            launched,
-            frames: 0,
+fn draw_all(shared: &Shared) {
+    let Ok(gpu) = Gpu::headless() else {
+        return;
+    };
+    let renderer = EffectRenderer::new(&gpu.device);
+    for info in GENERATORS {
+        let Some(frames) = draw_one(&gpu, &renderer, info.kind) else {
+            continue;
+        };
+        let Some(rgba) = frames.first().cloned() else {
+            continue;
+        };
+        if let Ok(mut done) = shared.done.lock() {
+            done.push(Arc::new(GeneratorPreview {
+                kind: info.kind,
+                size: PREVIEW_SIZE,
+                rgba,
+                frames,
+            }));
         }
     }
+}
 
-    /// The image of all the previews.
-    pub(crate) fn image(&self) -> Arc<ProgramOutput> {
-        Arc::clone(&self.image)
+fn draw_one(gpu: &Gpu, renderer: &EffectRenderer, kind: &str) -> Option<Vec<Vec<u8>>> {
+    let (width, height) = PREVIEW_SIZE;
+    let input = pixels_texture(&gpu.device, &gpu.queue, 1, 1, &[[0.0; 4]]);
+    let input_view = input.create_view(&wgpu::TextureViewDescriptor::default());
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("generator preview"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: WORKING_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut effect = Effect::new(kind);
+    if kind == prism_fx::TEXT_KIND {
+        "Prism".clone_into(&mut effect.text);
     }
-
-    /// Records every preview at `time`, each generator with its default
-    /// settings.
-    pub(crate) fn encode(
-        &mut self,
-        renderer: &EffectRenderer,
-        gpu: &Gpu,
-        encoder: &mut wgpu::CommandEncoder,
-        time: FrameTime,
-        blank: &wgpu::TextureView,
-    ) {
-        self.frames += 1;
-        if self.frames.is_multiple_of(2) {
-            return;
-        }
-        let mut time = time;
-        (time.launch_beat, time.launch_seconds) = self.launched;
-        self.picture_chain.apply_into(
+    let mut chain = EffectChain::default();
+    // A generator with memory needs a few frames to fill its picture, then
+    // the pictures follow one another in time.
+    let warm_up = 8;
+    let mut frames = Vec::with_capacity(PREVIEW_FRAMES);
+    for step in 0..warm_up + PREVIEW_FRAMES {
+        let seconds = if step < warm_up {
+            PREVIEW_TIME + f64::from(step as u32) / 30.0
+        } else {
+            PREVIEW_TIME + (step - warm_up) as f64 * PREVIEW_STEP
+        };
+        let time = FrameTime {
+            seconds,
+            beat: seconds * 2.0,
+            ..FrameTime::default()
+        };
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("generator preview"),
+            });
+        let written = chain.apply_into(
             renderer,
             &gpu.device,
             &gpu.queue,
-            encoder,
-            &[&self.picture],
-            blank,
-            PREVIEW_TILE,
+            &mut encoder,
+            &[&effect],
+            &input_view,
+            PREVIEW_SIZE,
             time,
-            &self.picture_view,
+            &view,
         );
-        for (index, (generator, chain)) in self.generators.iter().zip(&mut self.chains).enumerate()
-        {
-            // Generators draw on nothing, effects on the picture.
-            let input = if index < GENERATORS.len() {
-                blank
-            } else {
-                &self.picture_view
-            };
-            let written = chain.apply_into(
-                renderer,
-                &gpu.device,
-                &gpu.queue,
-                encoder,
-                &[generator],
-                input,
-                PREVIEW_TILE,
-                time,
-                &self.tile_view,
-            );
-            if !written {
-                continue;
-            }
-            let column = index as u32 % PREVIEW_COLUMNS;
-            let row = index as u32 / PREVIEW_COLUMNS;
-            encoder.copy_texture_to_texture(
-                self.tile.as_image_copy(),
-                wgpu::TexelCopyTextureInfo {
-                    texture: self.image.texture(),
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: column * PREVIEW_TILE.0,
-                        y: row * PREVIEW_TILE.1,
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d {
-                    width: PREVIEW_TILE.0,
-                    height: PREVIEW_TILE.1,
-                    depth_or_array_layers: 1,
-                },
-            );
+        gpu.queue.submit([encoder.finish()]);
+        if !written {
+            return None;
         }
+        if step < warm_up {
+            continue;
+        }
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let pixels = read_texture(&gpu.device, &gpu.queue, &target).ok()?;
+        frames.push(
+            pixels
+                .iter()
+                .flat_map(|p| {
+                    let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    [byte(p[0]), byte(p[1]), byte(p[2]), 255]
+                })
+                .collect(),
+        );
     }
+    Some(frames)
 }

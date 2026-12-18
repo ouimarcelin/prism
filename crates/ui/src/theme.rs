@@ -28,9 +28,7 @@ pub(crate) struct Palette {
     /// Behind the clip grid and the stage.
     pub(crate) canvas: Color32,
     /// Clip cards on the canvas.
-    pub(crate) card: Color32,
     /// Clip cards under the pointer.
-    pub(crate) card_hover: Color32,
     /// Menus, tooltips and windows.
     pub(crate) menu: Color32,
     /// Separators and outlines.
@@ -40,9 +38,9 @@ pub(crate) struct Palette {
 
     /// Main text.
     pub(crate) text: Color32,
-    /// Labels: the main text at 70 % (dark) or 50 % (light) over [`Palette::bg`].
+    /// Labels: at least 4.5:1 over every surface (tested).
     pub(crate) text_secondary: Color32,
-    /// Hints and placeholders: at 40 % (dark) or 30 % (light).
+    /// Hints and placeholders: at least 4.5:1 over the panels (tested).
     pub(crate) text_tertiary: Color32,
 
     /// Accent: selection, toggles on, slider fill, primary buttons.
@@ -51,7 +49,6 @@ pub(crate) struct Palette {
     pub(crate) brand_text: Color32,
 
     /// Playing, sent, connected.
-    pub(crate) success: Color32,
     /// Success, as text.
     pub(crate) success_text: Color32,
     /// Attention.
@@ -74,17 +71,14 @@ pub(crate) const DARK: Palette = Palette {
     bg_tertiary: rgb(0x444444),
     bg_strong: rgb(0x555555),
     canvas: rgb(0x1e1e1e),
-    card: rgb(0x383838),
-    card_hover: rgb(0x444444),
     menu: rgb(0x1e1e1e),
     border: rgb(0x444444),
     border_subtle: rgb(0x383838),
     text: rgb(0xffffff),
     text_secondary: rgb(0xbfbfbf),
-    text_tertiary: rgb(0x808080),
+    text_tertiary: rgb(0xa3a3a3),
     brand: rgb(0x0c8ce9),
     brand_text: rgb(0x7cc4f8),
-    success: rgb(0x198f51),
     success_text: rgb(0x79d297),
     warning: rgb(0xf3c11b),
     danger_text: rgb(0xfca397),
@@ -98,20 +92,17 @@ pub(crate) const LIGHT: Palette = Palette {
     bg_tertiary: rgb(0xe6e6e6),
     bg_strong: rgb(0xd9d9d9),
     canvas: rgb(0xf5f5f5),
-    card: rgb(0xffffff),
-    card_hover: rgb(0xe6e6e6),
     menu: rgb(0xffffff),
     border: rgb(0xe6e6e6),
     border_subtle: rgb(0xe6e6e6),
     text: rgb(0x1a1a1a),
-    text_secondary: rgb(0x808080),
-    text_tertiary: rgb(0xb3b3b3),
+    text_secondary: rgb(0x595959),
+    text_tertiary: rgb(0x6e6e6e),
     brand: rgb(0x0d99ff),
-    brand_text: rgb(0x007be5),
-    success: rgb(0x14ae5c),
-    success_text: rgb(0x009951),
+    brand_text: rgb(0x0069c7),
+    success_text: rgb(0x007a3f),
     warning: rgb(0xffcd29),
-    danger_text: rgb(0xdc3412),
+    danger_text: rgb(0xc42b0a),
     assistive: rgb(0xff24bd),
 };
 
@@ -137,8 +128,8 @@ pub(crate) const SPACE_2: f32 = 8.0;
 pub(crate) const SPACE_3: f32 = 16.0;
 
 /// Text sizes, in points.
-const SIZE_SMALL: f32 = 9.0;
-const SIZE_BODY: f32 = 11.0;
+pub(crate) const SIZE_SMALL: f32 = 10.0;
+pub(crate) const SIZE_BODY: f32 = 11.0;
 const SIZE_HEADING: f32 = 13.0;
 
 const MEDIUM: &str = "Inter-Medium";
@@ -381,9 +372,53 @@ fn style(style: &mut Style) {
     spacing.combo_height = 320.0;
 }
 
+/// Contrast ratio of two colours, as WCAG defines it.
+#[cfg(test)]
+fn contrast(a: Color32, b: Color32) -> f32 {
+    fn luminance(color: Color32) -> f32 {
+        let channel = |value: u8| {
+            let v = f32::from(value) / 255.0;
+            if v <= 0.039_28 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+    }
+    let (high, low) = (
+        luminance(a).max(luminance(b)),
+        luminance(a).min(luminance(b)),
+    );
+    (high + 0.05) / (low + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_is_readable_on_every_surface_in_both_modes() {
+        for (name, palette) in [("dark", &DARK), ("light", &LIGHT)] {
+            for surface in [palette.bg, palette.bg_secondary, palette.canvas] {
+                for text in [palette.text, palette.text_secondary, palette.text_tertiary] {
+                    let ratio = contrast(text, surface);
+                    assert!(
+                        ratio >= 4.5,
+                        "{name}: {text:?} on {surface:?} is {ratio:.2}"
+                    );
+                }
+            }
+            for text in [
+                palette.brand_text,
+                palette.success_text,
+                palette.danger_text,
+            ] {
+                let ratio = contrast(text, palette.bg);
+                assert!(ratio >= 4.5, "{name}: {text:?} on bg is {ratio:.2}");
+            }
+        }
+    }
 
     #[test]
     fn theme_loads_its_fonts() {

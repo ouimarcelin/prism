@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use prism_core::{Clip, Composition, DEFAULT_SEQUENCE_RATE, FILE_EXTENSION, MissingMedia, Slot};
+use prism_core::vector::Scene;
+use prism_core::{FILE_EXTENSION, MissingMedia};
 use prism_ui::Document;
 
 /// Usage text, shown by `--help`.
@@ -17,9 +18,8 @@ Options :
   --sortie N   ouvre tout de suite la sortie plein écran sur l'écran N
   --help       affiche cette aide
 
-Les médias (vidéos HAP, images PNG ou JPEG, dossiers d'images PNG joués en
-séquence) sont placés dans la première colonne, une par couche, puis dans
-les colonnes suivantes, et la première colonne démarre.
+Chaque média (vidéo HAP, image PNG ou JPEG, dossier d'images PNG joué en
+séquence) devient une scène dont il remplit le dessin.
 
 Raccourcis : voir le menu Aide de la fenêtre de contrôle.";
 
@@ -28,7 +28,7 @@ Raccourcis : voir le menu Aide de la fenêtre de contrôle.";
 pub struct Options {
     /// Project file to open.
     pub project: Option<PathBuf>,
-    /// Video files to place in the grid.
+    /// Media files, one scene each.
     pub files: Vec<PathBuf>,
     /// Screen, numbered from 1, on which to open the output at start.
     pub output_screen: Option<usize>,
@@ -81,34 +81,25 @@ impl Options {
                 .map_err(|error| format!("impossible d'ouvrir {} : {error}", path.display()));
         }
 
-        let mut composition = Composition::default();
-        let layers = composition.layers().len();
-        let capacity = layers * composition.columns().len();
-        if self.files.len() > capacity {
-            return Err(format!("{capacity} vidéos au plus"));
-        }
-        for (index, file) in self.files.iter().enumerate() {
-            let slot = Slot::new(
-                composition.layers()[index % layers].id(),
-                composition.columns()[index / layers].id(),
-            );
+        // Videos and image folders given on the command line: a scene each,
+        // with the media filling the drawing.
+        let mut document = Document::default();
+        let mut scenes = Vec::new();
+        for file in &self.files {
             let path = absolute(file);
-            let clip = if path.is_dir() {
-                Clip::from_image_sequence(path, DEFAULT_SEQUENCE_RATE)
-            } else {
-                Clip::from_file(path)
-            };
-            composition
-                .set_clip(slot, Some(clip))
-                .map_err(|error| error.to_string())?;
+            let mut scene = Scene::new(path.file_stem().map_or_else(
+                || "Média".to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            ));
+            if prism_ui::import_media_into(&mut scene, std::slice::from_ref(&path)) == 0 {
+                return Err(format!("média non reconnu : {}", path.display()));
+            }
+            scenes.push(scene);
         }
-        if !self.files.is_empty() {
-            let first = composition.columns()[0].id();
-            composition
-                .trigger_column(first)
-                .map_err(|error| error.to_string())?;
+        if !scenes.is_empty() {
+            document.set_first_scenes(scenes);
         }
-        Ok((Document::new(composition), Vec::new()))
+        Ok((document, Vec::new()))
     }
 }
 
@@ -153,36 +144,20 @@ mod tests {
     }
 
     #[test]
-    fn files_fill_the_first_column_then_the_next() {
-        let names: Vec<String> = (0..6).map(|i| format!("/media/{i}.mov")).collect();
-        let options = Options::parse(names).unwrap();
-        let (document, missing) = options.document().unwrap();
-        assert_eq!(missing.len(), 0);
-        let composition = document.composition();
-        let clip_name = |layer: usize, column: usize| {
-            let slot = Slot::new(
-                composition.layers()[layer].id(),
-                composition.columns()[column].id(),
-            );
-            composition.clip(slot).map(|clip| clip.name.clone())
-        };
-        assert_eq!(clip_name(0, 0).as_deref(), Some("0"));
-        assert_eq!(clip_name(3, 0).as_deref(), Some("3"));
-        assert_eq!(clip_name(0, 1).as_deref(), Some("4"));
-        assert_eq!(clip_name(1, 1).as_deref(), Some("5"));
-        // The first column plays.
-        let first = composition.columns()[0].id();
-        assert!(
-            composition
-                .layers()
-                .iter()
-                .all(|layer| layer.active_column() == Some(first))
-        );
+    fn each_media_file_becomes_a_scene() {
+        let names: Vec<String> = (0..3).map(|i| format!("/media/{i}.mov")).collect();
+        let (document, missing) = Options::parse(names).unwrap().document().unwrap();
+        assert!(missing.is_empty());
+        let scenes = document.scenes();
+        assert_eq!(scenes.len(), 3);
+        assert_eq!(scenes[2].name, "2");
+        assert_eq!(scenes[2].items().len(), 1);
+        assert!(!document.is_dirty(), "a fresh start is not a modification");
     }
 
     #[test]
-    fn too_many_files_are_refused() {
-        let names: Vec<String> = (0..33).map(|i| format!("{i}.mov")).collect();
-        assert!(Options::parse(names).unwrap().document().is_err());
+    fn a_file_that_is_not_media_is_refused() {
+        let options = Options::parse(["/media/notes.txt".to_owned()]).unwrap();
+        assert!(options.document().is_err());
     }
 }

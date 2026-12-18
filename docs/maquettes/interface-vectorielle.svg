@@ -1,0 +1,315 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1040" width="1440" height="1040" font-family="Helvetica, Arial, sans-serif" font-size="11">
+  <defs>
+    <linearGradient id="plasma" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff3d81"/><stop offset=".5" stop-color="#7b5cff"/><stop offset="1" stop-color="#19d3ff"/>
+    </linearGradient>
+    <linearGradient id="fire" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff7a00"/><stop offset="1" stop-color="#ffe14a"/>
+    </linearGradient>
+    <radialGradient id="orb" cx=".4" cy=".35" r=".8">
+      <stop offset="0" stop-color="#9dffd4"/><stop offset="1" stop-color="#0a6b6b"/>
+    </radialGradient>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <path d="M20 0H0V20" fill="none" stroke="#ffffff" stroke-opacity=".05"/>
+    </pattern>
+    <pattern id="check" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="8" height="8" fill="#2a2b30"/><rect width="4" height="4" fill="#34353b"/><rect x="4" y="4" width="4" height="4" fill="#34353b"/>
+    </pattern>
+    <clipPath id="art"><rect x="130" y="120" width="860" height="484"/></clipPath>
+  </defs>
+
+  <!-- fond -->
+  <rect width="1440" height="1040" fill="#141518"/>
+
+  <!-- barre de menus -->
+  <rect width="1440" height="28" fill="#1d1e22"/>
+  <g fill="#c9cbd1">
+    <text x="14" y="18" font-weight="700" fill="#ff5c8a">◆ Prism</text>
+    <text x="80" y="18">Fichier</text><text x="128" y="18">Édition</text><text x="178" y="18">Objet</text>
+    <text x="222" y="18">Calque</text><text x="270" y="18">Effet</text><text x="312" y="18">Sortie</text>
+    <text x="358" y="18">Fenêtre</text><text x="410" y="18">Aide</text>
+  </g>
+  <text x="1426" y="18" text-anchor="end" fill="#7d808a">Spectacle_Facade.prism — 60 i/s  ● Sortie active</text>
+
+  <!-- barre d'options contextuelle -->
+  <rect y="28" width="1440" height="34" fill="#212227"/>
+  <g fill="#9ea1ab">
+    <text x="64" y="49">Tracé</text>
+    <rect x="102" y="38" width="22" height="16" rx="3" fill="url(#plasma)"/>
+    <text x="132" y="49">Fond : Plasma ▾</text>
+    <rect x="236" y="38" width="22" height="16" rx="3" fill="none" stroke="#fff" stroke-width="2"/>
+    <text x="266" y="49">Contour 2 px ▾</text>
+    <text x="352" y="49">Opacité 80 %</text>
+    <text x="428" y="49">Fusion : Addition ▾</text>
+    <text x="540" y="49">│</text>
+    <text x="556" y="49">X 412  Y 188  L 340  H 260  ∠ 0°</text>
+    <text x="760" y="49">│</text>
+    <text x="776" y="49">⟲ Aligner</text><text x="832" y="49">⧉ Pathfinder</text><text x="906" y="49">⤢ Transformer</text>
+  </g>
+  <rect x="1290" y="36" width="136" height="20" rx="4" fill="#2d2f36" stroke="#3b3d46"/>
+  <text x="1358" y="50" text-anchor="middle" fill="#c9cbd1">Espace : Mapping ▾</text>
+
+  <!-- barre d'outils gauche -->
+  <rect y="62" width="52" height="814" fill="#1d1e22"/>
+  <g stroke="#c9cbd1" fill="none" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">
+    <rect x="6" y="70" width="40" height="36" rx="5" fill="#ff5c8a" fill-opacity=".22" stroke="#ff5c8a"/>
+    <path d="M18 80 L18 98 L23 93 L27 101 L30 99 L26 92 L33 92 Z" fill="#fff" stroke="#fff"/>
+    <path d="M18 120 L18 138 L23 133 L27 141 L30 139 L26 132 L33 132 Z" fill="none"/>
+    <circle cx="33" cy="134" r="3" fill="#c9cbd1"/>
+    <path d="M18 160 C 18 150, 34 150, 34 162 M18 174 L26 160 L34 174 Z" />
+    <path d="M17 198 L35 198 M26 190 L26 206"/>
+    <rect x="17" y="226" width="18" height="14" rx="2"/>
+    <circle cx="26" cy="268" r="9"/>
+    <path d="M26 296 L30 306 L40 307 L32 313 L35 323 L26 317 L17 323 L20 313 L12 307 L22 306 Z"/>
+    <path d="M17 350 C 22 340, 30 360, 35 350"/>
+    <path d="M18 380 H34 M26 380 V396 M20 380 V376 H32 V380"/>
+    <path d="M18 428 L34 444 M18 444 L34 428"/>
+    <rect x="17" y="468" width="18" height="14"/>
+    <path d="M26 468 V482 M17 475 H35" stroke-opacity=".5"/>
+    <circle cx="22" cy="520" r="6"/><path d="M27 525 L36 534"/>
+    <path d="M16 558 H36 V570 H16 Z M20 558 V552 M32 558 V552"/>
+  </g>
+  <g fill="#6d707a" font-size="8" text-anchor="middle">
+    <text x="26" y="118">V</text><text x="26" y="156">A</text><text x="26" y="188">P</text>
+  </g>
+  <line x1="8" y1="590" x2="44" y2="590" stroke="#33353c"/>
+  <!-- fond / contour -->
+  <rect x="14" y="604" width="22" height="22" rx="3" fill="url(#plasma)" stroke="#fff"/>
+  <rect x="24" y="616" width="22" height="22" rx="3" fill="#1d1e22" stroke="#fff" stroke-width="3"/>
+  <text x="26" y="660" text-anchor="middle" fill="#7d808a" font-size="9">⇄  ◧</text>
+
+  <!-- règles + zone de travail -->
+  <rect x="52" y="62" width="1008" height="18" fill="#26272c"/>
+  <rect x="52" y="80" width="18" height="676" fill="#26272c"/>
+  <g fill="#6d707a" font-size="8">
+    <text x="130" y="75">0</text><text x="300" y="75">500</text><text x="470" y="75">1000</text><text x="650" y="75">1500</text><text x="820" y="75">1920</text>
+  </g>
+  <rect x="70" y="80" width="990" height="676" fill="#17181b"/>
+  <rect x="70" y="80" width="990" height="676" fill="url(#grid)"/>
+
+  <!-- plan de travail = sortie -->
+  <rect x="130" y="120" width="860" height="484" fill="#000"/>
+  <text x="130" y="114" fill="#9ea1ab">Sortie 1 · 1920×1080 · Projecteur A</text>
+  <g clip-path="url(#art)">
+    <!-- surface mappée : façade -->
+    <path d="M150 560 L150 300 L260 180 L520 180 L520 560 Z" fill="url(#fire)" opacity=".9"/>
+    <path d="M150 560 L150 300 L260 180 L520 180 L520 560 Z" fill="none" stroke="#ffd" stroke-opacity=".25"/>
+    <!-- cercle -->
+    <circle cx="760" cy="260" r="110" fill="url(#orb)"/>
+    <g stroke="#fff" stroke-opacity=".25" fill="none"><circle cx="760" cy="260" r="80"/><circle cx="760" cy="260" r="50"/></g>
+    <!-- forme sélectionnée en plasma -->
+    <path d="M580 520 C 600 360, 720 380, 800 430 C 880 480, 940 420, 960 520 C 900 570, 640 590, 580 520 Z" fill="url(#plasma)" opacity=".85"/>
+    <!-- contour de la sélection (pointillé) -->
+    <path d="M580 520 C 600 360, 720 380, 800 430 C 880 480, 940 420, 960 520 C 900 570, 640 590, 580 520 Z" fill="none" stroke="#fff" stroke-width="2"/>
+  </g>
+  <!-- poignées bézier de la forme sélectionnée -->
+  <g stroke="#4cc2ff" stroke-width="1" fill="none">
+    <path d="M580 520 L600 440"/><path d="M600 360 L600 440" opacity="0"/>
+    <path d="M800 430 L760 410 M800 430 L850 455"/>
+    <path d="M960 520 L945 470 M960 520 L930 548"/>
+  </g>
+  <g fill="#fff" stroke="#4cc2ff" stroke-width="1.5">
+    <rect x="575" y="515" width="10" height="10"/>
+    <rect x="795" y="425" width="10" height="10"/>
+    <rect x="955" y="515" width="10" height="10"/>
+    <rect x="745" y="565" width="10" height="10" fill="#4cc2ff"/>
+    <rect x="660" y="385" width="10" height="10"/>
+  </g>
+  <g fill="#4cc2ff">
+    <circle cx="600" cy="440" r="3.5"/><circle cx="760" cy="410" r="3.5"/><circle cx="850" cy="455" r="3.5"/>
+    <circle cx="945" cy="470" r="3.5"/><circle cx="930" cy="548" r="3.5"/>
+  </g>
+  <!-- boîte englobante de la façade (mapping) -->
+  <g fill="#ff5c8a">
+    <rect x="145" y="555" width="10" height="10"/><rect x="145" y="295" width="10" height="10"/>
+    <rect x="255" y="175" width="10" height="10"/><rect x="515" y="175" width="10" height="10"/>
+    <rect x="515" y="555" width="10" height="10"/>
+  </g>
+  <!-- guides -->
+  <line x1="70" y1="360" x2="1060" y2="360" stroke="#19d3ff" stroke-opacity=".7"/>
+  <line x1="880" y1="80" x2="880" y2="756" stroke="#19d3ff" stroke-opacity=".7"/>
+  <!-- infobulle -->
+  <rect x="808" y="436" width="86" height="34" rx="4" fill="#0e0f11" stroke="#3b3d46"/>
+  <text x="816" y="450" fill="#c9cbd1">Point d'ancrage</text><text x="816" y="464" fill="#7d808a">x 862  y 436</text>
+
+  <!-- barre d'état canevas -->
+  <rect x="52" y="756" width="1008" height="20" fill="#1d1e22"/>
+  <text x="62" y="770" fill="#7d808a">Zoom 100 %  ▾    ·    Contour  ·  Grille  ·  Aimantation ✓    ·    Aperçu: 60 i/s</text>
+
+  <!-- dock du bas : bibliothèque (glisser sur un calque ou un tracé) -->
+  <rect x="52" y="776" width="1008" height="100" fill="#1d1e22"/>
+  <text x="64" y="794" fill="#fff" font-weight="700">Bibliothèque</text>
+  <rect x="64" y="798" width="76" height="2" fill="#ff5c8a"/>
+  <text x="156" y="794" fill="#7d808a">Clips</text><text x="200" y="794" fill="#7d808a">Effets</text>
+  <rect x="250" y="780" width="170" height="18" rx="3" fill="#26272c" stroke="#3b3d46"/><text x="258" y="793" fill="#6d707a">🔍 Rechercher</text>
+  <text x="430" y="794" fill="#7d808a">Famille : Tout ▾</text>
+  <g>
+    <rect x="64" y="806" width="96" height="54" rx="4" fill="url(#plasma)"/>
+    <rect x="168" y="806" width="96" height="54" rx="4" fill="url(#fire)"/>
+    <rect x="272" y="806" width="96" height="54" rx="4" fill="url(#orb)"/>
+    <rect x="376" y="806" width="96" height="54" rx="4" fill="#2a2b30"/>
+    <path d="M384 852 L400 820 L416 846 L432 826 L448 852" fill="none" stroke="#19d3ff" stroke-width="2"/>
+    <rect x="64" y="806" width="96" height="54" rx="4" fill="none" stroke="#ff5c8a" stroke-width="2"/>
+    <text x="70" y="855" fill="#fff">Plasma</text><text x="174" y="855" fill="#fff">Feu</text><text x="278" y="855" fill="#fff">Sphère</text><text x="382" y="855" fill="#fff">Ondes</text>
+    <text x="64" y="873" fill="#7d808a" font-size="9">Glisser sur un calque ou un tracé pour changer son fond</text>
+  </g>
+  <!-- macros -->
+  <text x="520" y="798" fill="#7d808a">Macros</text>
+  <g fill="none" stroke-width="3" stroke-linecap="round">
+    <g stroke="#2d2f36"><circle cx="560" cy="838" r="14"/><circle cx="610" cy="838" r="14"/><circle cx="660" cy="838" r="14"/><circle cx="710" cy="838" r="14"/><circle cx="760" cy="838" r="14"/><circle cx="810" cy="838" r="14"/><circle cx="860" cy="838" r="14"/><circle cx="910" cy="838" r="14"/></g>
+    <g stroke="#ff5c8a">
+      <path d="M551 847 A14 14 0 0 1 549 832"/><path d="M601 847 A14 14 0 1 1 622 832"/><path d="M651 847 A14 14 0 0 1 646 829"/><path d="M701 847 A14 14 0 1 1 722 842"/>
+      <path d="M751 847 A14 14 0 0 1 746 834"/><path d="M801 847 A14 14 0 1 1 820 834"/><path d="M851 847 A14 14 0 0 1 850 830"/><path d="M901 847 A14 14 0 1 1 920 840"/>
+    </g>
+  </g>
+  <g fill="#7d808a" font-size="8" text-anchor="middle">
+    <text x="560" y="868">1</text><text x="610" y="868">2</text><text x="660" y="868">3</text><text x="710" y="868">4</text><text x="760" y="868">5</text><text x="810" y="868">6</text><text x="860" y="868">7</text><text x="910" y="868">8</text>
+  </g>
+
+  <!-- panneaux droits -->
+  <rect x="1060" y="62" width="380" height="814" fill="#1d1e22"/>
+  <rect x="1060" y="62" width="2" height="814" fill="#141518"/>
+
+  <!-- onglets -->
+  <rect x="1062" y="62" width="378" height="26" fill="#26272c"/>
+  <text x="1080" y="79" fill="#fff" font-weight="700">Apparence</text>
+  <rect x="1070" y="86" width="74" height="2" fill="#ff5c8a"/>
+  <text x="1170" y="79" fill="#7d808a">Effets</text><text x="1226" y="79" fill="#7d808a">Source</text><text x="1288" y="79" fill="#7d808a">Sortie</text>
+
+  <!-- Apparence -->
+  <g>
+    <text x="1078" y="108" fill="#c9cbd1" font-weight="700">▾ Fond de l'état 1</text><text x="1426" y="108" text-anchor="end" fill="#7d808a">1 / 3  ◂ ▸</text>
+    <rect x="1078" y="116" width="48" height="36" rx="4" fill="url(#plasma)"/>
+    <text x="1136" y="130" fill="#fff">Générateur · Plasma</text>
+    <text x="1136" y="146" fill="#7d808a">vitesse 0,6 · échelle 2,0</text>
+    <g fill="#26272c" stroke="#3b3d46">
+      <rect x="1078" y="160" width="86" height="20" rx="3"/><rect x="1168" y="160" width="62" height="20" rx="3"/><rect x="1234" y="160" width="62" height="20" rx="3"/><rect x="1300" y="160" width="62" height="20" rx="3"/>
+    </g>
+    <g fill="#c9cbd1" text-anchor="middle"><text x="1121" y="174" fill="#ff5c8a">Générateur</text><text x="1199" y="174">Clip</text><text x="1265" y="174">Dégradé</text><text x="1331" y="174">Uni</text></g>
+
+    <text x="1078" y="208" fill="#c9cbd1" font-weight="700">▾ Contour</text>
+    <rect x="1078" y="216" width="22" height="22" rx="3" fill="none" stroke="#fff" stroke-width="3"/>
+    <text x="1110" y="231" fill="#9ea1ab">2 px · Centré · Arrondi</text>
+    <rect x="1290" y="218" width="70" height="16" rx="3" fill="#26272c" stroke="#3b3d46"/><text x="1325" y="230" text-anchor="middle" fill="#c9cbd1">Pointillé</text>
+
+    <text x="1078" y="262" fill="#c9cbd1" font-weight="700">▾ Opacité et fusion</text>
+    <rect x="1078" y="272" width="190" height="6" rx="3" fill="#2d2f36"/><rect x="1078" y="272" width="152" height="6" rx="3" fill="#ff5c8a"/><circle cx="1230" cy="275" r="6" fill="#fff"/>
+    <text x="1280" y="279" fill="#c9cbd1">80 %</text>
+    <rect x="1320" y="266" width="106" height="20" rx="3" fill="#26272c" stroke="#3b3d46"/><text x="1330" y="280" fill="#c9cbd1">Addition ▾</text>
+
+    <text x="1078" y="312" fill="#c9cbd1" font-weight="700">▾ Effets  <tspan fill="#7d808a" font-weight="400">fx</tspan></text>
+    <g>
+      <rect x="1078" y="322" width="348" height="24" rx="3" fill="#26272c"/><text x="1090" y="338" fill="#c9cbd1">👁  Pixelisation</text><text x="1414" y="338" text-anchor="end" fill="#7d808a">taille 12 ◂▸</text>
+      <rect x="1078" y="350" width="348" height="24" rx="3" fill="#26272c"/><text x="1090" y="366" fill="#c9cbd1">👁  Flou gaussien</text><text x="1414" y="366" text-anchor="end" fill="#7d808a">rayon 4 ◂▸</text>
+      <rect x="1078" y="378" width="348" height="22" rx="3" fill="none" stroke="#3b3d46" stroke-dasharray="4 3"/><text x="1252" y="393" text-anchor="middle" fill="#6d707a">+ Ajouter un effet</text>
+    </g>
+  </g>
+
+  <!-- Calques -->
+  <rect x="1062" y="414" width="378" height="26" fill="#26272c"/>
+  <text x="1080" y="431" fill="#fff" font-weight="700">Calques</text><rect x="1070" y="438" width="52" height="2" fill="#ff5c8a"/>
+  <text x="1150" y="431" fill="#7d808a">Bibliothèque</text><text x="1240" y="431" fill="#7d808a">Historique</text>
+  <g fill="#9ea1ab">
+    <rect x="1074" y="446" width="64" height="18" rx="3" fill="#26272c" stroke="#3b3d46"/><text x="1082" y="459">Addition ▾</text>
+    <text x="1156" y="459">Opacité 100 %</text>
+    <text x="1260" y="459">Verrou  ◫ ✛ ▣</text>
+  </g>
+
+  <!-- ligne calque : groupe -->
+  <g>
+    <rect x="1062" y="470" width="378" height="30" fill="#1d1e22"/>
+    <text x="1070" y="489" fill="#c9cbd1">👁</text>
+    <text x="1096" y="489" fill="#9ea1ab">▾</text>
+    <path d="M1112 478 h12 l3 3 h13 v14 h-28 z" fill="#8c8f99"/>
+    <text x="1156" y="489" fill="#fff" font-weight="700">Façade</text>
+    <text x="1426" y="489" text-anchor="end" fill="#7d808a">🔒</text>
+
+    <!-- tracé sélectionné -->
+    <rect x="1062" y="500" width="378" height="38" fill="#35223a"/>
+    <rect x="1062" y="500" width="3" height="38" fill="#ff5c8a"/>
+    <text x="1076" y="523" fill="#c9cbd1">👁</text>
+    <rect x="1104" y="504" width="30" height="30" fill="url(#check)" stroke="#3b3d46"/>
+    <path d="M1108 528 C 1110 514, 1118 515, 1123 520 C 1128 524, 1130 518, 1132 528 Z" fill="url(#plasma)"/>
+    <text x="1144" y="516" fill="#fff">Vague plasma</text>
+    <text x="1144" y="530" fill="#9ea1ab" font-size="9">Tracé · Addition · 80 %</text>
+    <text x="1426" y="523" text-anchor="end" fill="#c9cbd1">fx ◉</text>
+
+    <!-- états du calque sélectionné -->
+    <rect x="1062" y="538" width="378" height="36" fill="#2a1d30"/>
+    <rect x="1062" y="538" width="3" height="36" fill="#ff5c8a"/>
+    <text x="1076" y="560" fill="#9ea1ab" font-size="9">États</text>
+    <rect x="1104" y="545" width="78" height="22" rx="11" fill="#ff5c8a"/>
+    <text x="1143" y="560" text-anchor="middle" fill="#141518" font-weight="700">▶ 1 Plasma</text>
+    <rect x="1188" y="545" width="64" height="22" rx="11" fill="#26272c" stroke="#3b3d46"/>
+    <text x="1220" y="560" text-anchor="middle" fill="#c9cbd1">2 Feu</text>
+    <rect x="1258" y="545" width="76" height="22" rx="11" fill="#26272c" stroke="#3b3d46"/>
+    <text x="1296" y="560" text-anchor="middle" fill="#c9cbd1">3 Sphère</text>
+    <rect x="1340" y="545" width="22" height="22" rx="11" fill="none" stroke="#6d707a" stroke-dasharray="3 2"/>
+    <text x="1351" y="560" text-anchor="middle" fill="#6d707a">+</text>
+    <text x="1426" y="560" text-anchor="end" fill="#7d808a" font-size="9">fondu 0,5 s ▾</text>
+  </g><g transform="translate(0,36)">
+    <!-- tracé avec masque d'écrêtage -->
+    <rect x="1062" y="538" width="378" height="38" fill="#1d1e22"/>
+    <text x="1076" y="561" fill="#c9cbd1">👁</text>
+    <path d="M1098 541 v12 h12" fill="none" stroke="#8c8f99" stroke-width="1.5"/>
+    <rect x="1118" y="542" width="30" height="30" fill="url(#check)" stroke="#3b3d46"/>
+    <circle cx="1133" cy="557" r="11" fill="url(#orb)"/>
+    <text x="1158" y="554" fill="#fff">Sphère centrale</text>
+    <text x="1158" y="568" fill="#9ea1ab" font-size="9">Cercle · Clip vidéo · écrêté</text>
+    <text x="1426" y="561" text-anchor="end" fill="#c9cbd1">fx</text>
+
+    <!-- trace façade -->
+    <rect x="1062" y="576" width="378" height="38" fill="#1d1e22"/>
+    <text x="1076" y="599" fill="#c9cbd1">👁</text>
+    <rect x="1104" y="580" width="30" height="30" fill="url(#check)" stroke="#3b3d46"/>
+    <path d="M1108 606 V592 L1116 584 H1128 V606 Z" fill="url(#fire)"/>
+    <text x="1144" y="592" fill="#fff">Mur gauche</text>
+    <text x="1144" y="606" fill="#9ea1ab" font-size="9">Surface mappée · 4 points</text>
+    <text x="1426" y="599" text-anchor="end" fill="#7d808a">🔒</text>
+  </g>
+  <!-- groupe scène -->
+  <g transform="translate(0,36)">
+    <rect x="1062" y="614" width="378" height="28" fill="#1d1e22"/>
+    <text x="1070" y="632" fill="#c9cbd1">👁</text><text x="1096" y="632" fill="#9ea1ab">▸</text>
+    <path d="M1112 620 h12 l3 3 h13 v14 h-28 z" fill="#8c8f99"/>
+    <text x="1156" y="632" fill="#fff" font-weight="700">Ambiance</text>
+    <rect x="1062" y="642" width="378" height="38" fill="#1d1e22"/>
+    <text x="1076" y="665" fill="#c9cbd1">👁</text>
+    <rect x="1104" y="646" width="30" height="30" fill="#2a2b30" stroke="#3b3d46"/>
+    <path d="M1108 672 L1130 650" stroke="#ffb74a" stroke-width="2"/><circle cx="1119" cy="661" r="9" fill="none" stroke="#ffb74a"/>
+    <text x="1144" y="658" fill="#fff">Teinte / Saturation</text>
+    <text x="1144" y="672" fill="#9ea1ab" font-size="9">Calque de réglage · s'applique au-dessous</text>
+    <rect x="1062" y="680" width="378" height="38" fill="#1d1e22"/>
+    <text x="1076" y="703" fill="#c9cbd1">👁</text>
+    <rect x="1104" y="684" width="30" height="30" fill="#000" stroke="#3b3d46"/>
+    <text x="1144" y="700" fill="#fff">Fond noir</text><text x="1426" y="703" text-anchor="end" fill="#7d808a">🔒</text>
+  </g>
+  <!-- pied calques -->
+  <rect x="1062" y="840" width="378" height="36" fill="#26272c"/>
+  <g fill="#9ea1ab"><text x="1078" y="862">◧ Masque</text><text x="1150" y="862">fx Effet</text><text x="1210" y="862">▭ Groupe</text><text x="1280" y="862">＋ Nouveau tracé</text><text x="1408" y="862">🗑</text></g>
+
+  <!-- barre d'état globale -->
+  <rect y="876" width="1440" height="24" fill="#1a1b1f"/>
+  <text x="14" y="892" fill="#7d808a">3 objets sélectionnés · Sortie 1 → Projecteur A (1920×1080) · Horloge 128,0 BPM · Audio ▂▅▇▃</text>
+
+  <!-- numéros d'annotation -->
+  <g font-weight="700" font-size="12" text-anchor="middle">
+    <g><circle cx="26" cy="662" r="11" fill="#ffb74a"/><text x="26" y="666" fill="#141518">1</text></g>
+    <g><circle cx="620" cy="410" r="11" fill="#ffb74a"/><text x="620" y="414" fill="#141518">2</text></g>
+    <g><circle cx="1048" cy="505" r="11" fill="#ffb74a"/><text x="1048" y="509" fill="#141518">3</text></g>
+    <g><circle cx="1050" cy="127" r="11" fill="#ffb74a"/><text x="1050" y="131" fill="#141518">4</text></g>
+    <g><circle cx="538" cy="800" r="11" fill="#ffb74a"/><text x="538" y="804" fill="#141518">5</text></g>
+    <g><circle cx="1048" cy="556" r="11" fill="#ffb74a"/><text x="1048" y="560" fill="#141518">6</text></g>
+  </g>
+
+  <!-- légende -->
+  <rect y="900" width="1440" height="140" fill="#101114"/>
+  <g fill="#c9cbd1">
+    <text x="20" y="922" font-weight="700" fill="#ff5c8a">Idée directrice : tout est calque. Chaque tracé vectoriel est un calque : une surface de projection avec son contenu animé. Plus de grille de clips : on déclenche des états.</text>
+    <text x="20" y="944"><tspan fill="#ffb74a" font-weight="700">1</tspan>  Boîte à outils : sélection, sélection directe, plume, formes, texte, dégradé, pipette, main, zoom.</text>
+    <text x="20" y="962"><tspan fill="#ffb74a" font-weight="700">2</tspan>  Le plan de travail est la sortie. Points d'ancrage, poignées de Bézier, guides et aimantation comme dans un logiciel de dessin.</text>
+    <text x="20" y="980"><tspan fill="#ffb74a" font-weight="700">3</tspan>  Calques à la Photoshop, seul modèle de composition : groupes, fusion, opacité, verrou, masques d'écrêtage, calques de réglage, effets par calque.</text>
+    <text x="20" y="998"><tspan fill="#ffb74a" font-weight="700">4</tspan>  Panneau Apparence : fond de l'état courant = générateur, clip, dégradé ou uni.   <tspan fill="#ffb74a" font-weight="700">5</tspan>  Dock du bas : bibliothèque à glisser sur un calque, + 8 macros (potards).</text>
+    <text x="20" y="1016"><tspan fill="#ffb74a" font-weight="700">6</tspan>  États par calque : chaque calque garde plusieurs fonds. Un clic, une touche ou une note MIDI active un état, avec un fondu réglable. Un seul état actif par calque.</text>
+  </g>
+</svg>

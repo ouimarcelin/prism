@@ -1,4 +1,5 @@
-//! The engine driven frame by frame on real HAP files.
+//! The engine driven frame by frame, with media playing inside vector
+//! shapes.
 //!
 //! Needs a GPU with BC texture support; otherwise the tests print a notice
 //! and pass.
@@ -12,10 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use prism_core::{
-    Bpm, Clip, Composition, Direction, Effect, FrameRate, LoopMode, Resolution, Slot,
-};
-use prism_engine::{ClipState, Command, Engine, EngineState, LayerStatus, Output, ProgramOutput};
+use prism_core::vector::{Anchor, Appearance, Paint, Pos, Scene};
+use prism_core::{Bpm, Composition, Effect, FrameRate, MediaSource, Resolution};
+use prism_engine::{Command, Engine, EngineState, Output, ProgramOutput};
 use prism_media::BlockFormat;
 use prism_media::test_support::{
     Compression, Image, MovOptions, encode_image, solid_plane, write_mov,
@@ -64,42 +64,48 @@ fn numbered_clip(dir: &Path) -> PathBuf {
 }
 
 /// A one-second HAP clip of a single color.
-fn solid_clip(dir: &Path, name: &str, rgb: [u8; 3]) -> PathBuf {
-    let texture = solid_plane(
-        BlockFormat::Bc1,
-        SIZE.0.into(),
-        SIZE.1.into(),
-        [rgb[0], rgb[1], rgb[2], 255],
-    );
-    let frame = encode_image(Image::Rgb, &texture, Compression::None);
-    let path = dir.join(name);
-    write_mov(
-        &mut File::create(&path).unwrap(),
-        &MovOptions::hap(*b"Hap1", SIZE.0, SIZE.1, 60),
-        &vec![frame; 60],
-    )
-    .unwrap();
-    path
+fn resolution() -> Resolution {
+    Resolution {
+        width: SIZE.0.into(),
+        height: SIZE.1.into(),
+    }
 }
 
-/// One layer, one column, `clip` in the slot, at the test frame rate.
-fn composition_with(clip: Clip) -> (Composition, Slot) {
-    let mut comp = Composition::new(
+fn composition() -> Composition {
+    Composition::new(
         "test",
-        Resolution {
-            width: 32,
-            height: 16,
-        },
+        resolution(),
         FrameRate {
             numerator: 60,
             denominator: 1,
         },
     )
     .unwrap()
-    .with_grid(1, 2);
-    let slot = Slot::new(comp.layers()[0].id(), comp.columns()[0].id());
-    comp.set_clip(slot, Some(clip)).unwrap();
-    (comp, slot)
+}
+
+/// A scene of the size of the composition with one shape covering all of
+/// it, filled with `source`.
+fn filled(source: MediaSource) -> Scene {
+    let mut scene = Scene::new("test");
+    scene.resolution = resolution();
+    let corners = [(0.0, 0.0), (32.0, 0.0), (32.0, 16.0), (0.0, 16.0)]
+        .map(|(x, y)| Anchor::corner(Pos::new(x, y)))
+        .to_vec();
+    let id = scene.add_shape(None, "plein", corners, true).unwrap();
+    scene.find_mut(id).unwrap().appearance = Appearance::new(Some(Paint::Source { source }), None);
+    scene
+}
+
+fn file(path: impl Into<PathBuf>) -> MediaSource {
+    MediaSource::File { path: path.into() }
+}
+
+fn generator(kind: &str, params: &[(&str, f32)]) -> MediaSource {
+    let mut generator = Effect::new(kind);
+    for (name, value) in params {
+        generator.set_param(*name, *value);
+    }
+    MediaSource::Generator { generator }
 }
 
 /// Drives the engine with simulated time, one frame period per tick.
@@ -116,6 +122,14 @@ impl Driver {
             gpu,
             now: Instant::now(),
         }
+    }
+
+    /// A driver showing `scene`.
+    fn showing(gpu: Arc<Gpu>, composition: Composition, scene: Scene) -> Self {
+        let mut driver = Self::new(gpu, composition);
+        driver.state.set_scenes(vec![scene]);
+        driver.state.show_scene(Some(0));
+        driver
     }
 
     fn tick(&mut self) {
@@ -136,245 +150,79 @@ impl Driver {
     /// Ticks without advancing time until `done`, giving decoding threads
     /// real time to work. Fails after ten seconds: the first use of a system
     /// decoder, with the other tests running, can take a while.
-    fn settle(&mut self, done: impl Fn(&LayerStatus) -> bool) -> LayerStatus {
+    fn settle(&mut self, done: impl Fn(&mut Self) -> bool) {
         let limit = Instant::now() + Duration::from_secs(10);
         loop {
             self.tick_and_wait();
-            let status = self.layer();
-            if done(&status) {
-                return status;
+            if done(self) {
+                return;
             }
-            assert!(Instant::now() < limit, "engine did not settle: {status:?}");
+            assert!(
+                Instant::now() < limit,
+                "engine did not settle: {:?}",
+                self.state.status()
+            );
             thread::sleep(Duration::from_millis(2));
         }
     }
 
-    /// Ticks until the wanted frame is on screen.
-    fn wait_for_frame(&mut self) -> LayerStatus {
-        self.settle(|status| {
-            status.state == ClipState::Playing
-                && status.frame.is_some()
-                && status.frame == expected_frame(status.position, status.frame_count)
-        })
-    }
-
-    fn layer(&self) -> LayerStatus {
-        self.state.status().layers[0].clone()
+    /// A pixel of the program image.
+    fn pixel(&self, x: usize, y: usize) -> [f32; 4] {
+        let program = self.state.program();
+        let width = program.resolution().width as usize;
+        read_texture(&self.gpu.device, &self.gpu.queue, program.texture()).unwrap()[y * width + x]
     }
 
     /// Green level of the program image, as a frame number of the numbered clip.
     fn program_frame(&self) -> usize {
-        let program = self.state.program();
-        let pixel = read_texture(&self.gpu.device, &self.gpu.queue, program.texture()).unwrap()[0];
-        (pixel[1] * 63.0).round() as usize
+        (self.pixel(0, 0)[1] * 63.0).round() as usize
+    }
+
+    /// Ticks until the program is not black.
+    fn wait_for_picture(&mut self) {
+        self.settle(|driver| driver.pixel(8, 8)[3] > 0.5);
     }
 }
 
-fn expected_frame(position: f64, frame_count: usize) -> Option<usize> {
-    Some(((position * FPS) as usize).min(frame_count.saturating_sub(1)))
-}
-
 #[test]
-fn plays_frames_in_real_time() {
+fn a_movie_plays_inside_a_shape() {
     let Some(gpu) = gpu() else { return };
     let dir = tempfile::tempdir().unwrap();
-    let (mut comp, slot) = composition_with(Clip::from_file(numbered_clip(dir.path())));
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(gpu, comp);
-
-    let status = driver.wait_for_frame();
-    assert_eq!(status.slot, Some(slot));
-    assert_eq!(status.frame_count, 60);
-    assert!((status.duration - 1.0).abs() < 1e-9);
-    assert_eq!(driver.program_frame(), status.frame.unwrap());
-    let start = status.position;
-
+    let scene = filled(file(numbered_clip(dir.path())));
+    let mut driver = Driver::showing(gpu, composition(), scene);
+    driver.wait_for_picture();
+    let first = driver.program_frame();
+    // Half a second later, the movie went on.
     for _ in 0..30 {
         driver.tick();
     }
-    let status = driver.wait_for_frame();
-    assert!(
-        (status.position - start - 0.5).abs() < 0.02,
-        "position {}",
-        status.position
-    );
-    assert_eq!(driver.program_frame(), status.frame.unwrap());
+    driver.settle(|driver| driver.program_frame() > first + 10);
+    assert!(driver.program_frame() <= 59);
 }
 
 #[test]
-fn paused_clip_holds_and_backward_clip_starts_at_the_end() {
+fn missing_media_is_reported_and_leaves_the_shape_empty() {
     let Some(gpu) = gpu() else { return };
-    let dir = tempfile::tempdir().unwrap();
-    let mut clip = Clip::from_file(numbered_clip(dir.path()));
-    clip.playback.direction = Direction::Paused;
-    let (mut comp, slot) = composition_with(clip);
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(Arc::clone(&gpu), comp.clone());
-    driver.wait_for_frame();
-    for _ in 0..20 {
-        driver.tick();
-    }
-    assert_eq!(driver.wait_for_frame().frame, Some(0));
-
-    comp.clip_mut(slot).unwrap().playback.direction = Direction::Backward;
-    comp.clip_mut(slot).unwrap().playback.loop_mode = LoopMode::Once;
-    comp.trigger_clip(slot).unwrap();
-    driver.state.set_composition(comp);
-    let status = driver.wait_for_frame();
-    assert_eq!(status.frame, Some(59));
-    assert_eq!(driver.program_frame(), 59);
-}
-
-#[test]
-fn seek_holds_the_playhead_until_released() {
-    let Some(gpu) = gpu() else { return };
-    let dir = tempfile::tempdir().unwrap();
-    let (mut comp, slot) = composition_with(Clip::from_file(numbered_clip(dir.path())));
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(gpu, comp);
-    driver.wait_for_frame();
-
-    driver.state.apply(Command::Seek {
-        layer: slot.layer,
-        position: 0.75,
-        hold: true,
-    });
-    for _ in 0..10 {
-        driver.tick();
-    }
-    let status = driver.wait_for_frame();
-    assert!(status.held);
-    assert_eq!(status.frame, Some(45));
-    assert_eq!(driver.program_frame(), 45);
-
-    driver.state.apply(Command::Release { layer: slot.layer });
-    for _ in 0..6 {
-        driver.tick();
-    }
-    let status = driver.layer();
-    assert!(!status.held);
-    assert!(status.position > 0.8, "position {}", status.position);
-}
-
-#[test]
-fn cue_points_and_retrigger_move_the_playhead() {
-    let Some(gpu) = gpu() else { return };
-    let dir = tempfile::tempdir().unwrap();
-    let mut clip = Clip::from_file(numbered_clip(dir.path()));
-    clip.playback.cue_points[3] = Some(0.5);
-    let (mut comp, slot) = composition_with(clip);
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(gpu, comp.clone());
-    driver.wait_for_frame();
-
-    driver.state.apply(Command::JumpToCue {
-        layer: slot.layer,
-        index: 3,
-    });
-    driver.tick();
-    let status = driver.wait_for_frame();
-    assert!(
-        (status.position - 0.5).abs() < 0.02,
-        "position {}",
-        status.position
-    );
-
-    // Triggering the playing clip again restarts it.
-    comp.trigger_clip(slot).unwrap();
-    driver.state.set_composition(comp);
-    let status = driver.wait_for_frame();
-    assert!(status.position < 0.02, "position {}", status.position);
-}
-
-#[test]
-fn missing_media_is_reported_and_leaves_the_layer_black() {
-    let Some(gpu) = gpu() else { return };
-    let (mut comp, slot) = composition_with(Clip::from_file("/does/not/exist.mov"));
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(gpu, comp);
-    let status = driver.settle(|status| matches!(status.state, ClipState::Error(_)));
-    let ClipState::Error(message) = status.state else {
-        unreachable!()
-    };
-    assert!(message.contains("cannot open"), "{message}");
-    assert_eq!(driver.program_frame(), 0);
-}
-
-#[test]
-fn transition_fades_from_one_clip_to_the_next() {
-    let Some(gpu) = gpu() else { return };
-    let dir = tempfile::tempdir().unwrap();
-    let red = Clip::from_file(solid_clip(dir.path(), "red.mov", [255, 0, 0]));
-    let blue = Clip::from_file(solid_clip(dir.path(), "blue.mov", [0, 0, 255]));
-    let (mut comp, first) = composition_with(red);
-    let second = Slot::new(first.layer, comp.columns()[1].id());
-    comp.set_clip(second, Some(blue)).unwrap();
-    comp.layer_mut(first.layer).unwrap().transition_ms = 500;
-    comp.trigger_clip(first).unwrap();
-    let mut driver = Driver::new(Arc::clone(&gpu), comp.clone());
-    driver.settle(|status| status.state == ClipState::Playing);
-
-    comp.trigger_clip(second).unwrap();
-    driver.state.set_composition(comp);
-    // The fade starts once the new clip shows its first frame.
-    driver.settle(|status| status.state == ClipState::Playing && status.slot == Some(second));
-    for _ in 0..15 {
-        driver.tick();
-    }
-    let status = driver.layer();
-    let progress = status.transition.unwrap();
-    assert!((0.4..0.7).contains(&progress), "progress {progress}");
-    let program = driver.state.program();
-    let pixel = read_texture(&gpu.device, &gpu.queue, program.texture()).unwrap()[0];
-    assert!(pixel[0] > 0.2 && pixel[2] > 0.2, "mid-fade pixel {pixel:?}");
-    assert!(
-        (pixel[0] + pixel[2] - 1.0).abs() < 0.03,
-        "mid-fade pixel {pixel:?}"
-    );
-
-    for _ in 0..20 {
-        driver.tick();
-    }
-    assert_eq!(driver.layer().transition, None);
-    let pixel = read_texture(&gpu.device, &gpu.queue, program.texture()).unwrap()[0];
-    assert!(pixel[0] < 0.01 && pixel[2] > 0.99, "after fade {pixel:?}");
-}
-
-#[test]
-fn stopping_a_layer_without_transition_clears_it() {
-    let Some(gpu) = gpu() else { return };
-    let dir = tempfile::tempdir().unwrap();
-    let (mut comp, slot) = composition_with(Clip::from_file(solid_clip(
-        dir.path(),
-        "red.mov",
-        [255, 0, 0],
-    )));
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(Arc::clone(&gpu), comp.clone());
-    driver.settle(|status| status.state == ClipState::Playing);
-
-    comp.stop_layer(slot.layer).unwrap();
-    driver.state.set_composition(comp);
-    driver.tick();
-    assert_eq!(driver.layer().state, ClipState::Idle);
-    let program = driver.state.program();
-    let pixel = read_texture(&gpu.device, &gpu.queue, program.texture()).unwrap()[0];
-    assert_eq!(pixel, [0.0, 0.0, 0.0, 1.0]);
+    let scene = filled(file("/does/not/exist.mov"));
+    let mut driver = Driver::showing(gpu, composition(), scene);
+    driver.settle(|driver| !driver.state.status().source_problems.is_empty());
+    let problems = driver.state.status().source_problems;
+    assert!(problems[0].contains("cannot open"), "{problems:?}");
+    assert_eq!(driver.pixel(8, 8)[3], 0.0);
 }
 
 #[test]
 fn render_thread_runs_at_the_composition_rate() {
     let Some(gpu) = gpu() else { return };
     let dir = tempfile::tempdir().unwrap();
-    let (mut comp, slot) = composition_with(Clip::from_file(numbered_clip(dir.path())));
-    let engine = Engine::start(gpu, comp.clone()).unwrap();
-    comp.trigger_clip(slot).unwrap();
-    engine.set_composition(comp);
+    let engine = Engine::start(gpu, composition()).unwrap();
+    engine.set_scenes(vec![filled(file(numbered_clip(dir.path())))]);
+    engine.show_scene(Some(0));
 
     // Shared CI machines can be slow: wait for frames rather than assume a
     // minimum speed.
     let limit = Instant::now() + Duration::from_secs(10);
-    while engine.status().frames < 30 || engine.status().layers[0].state != ClipState::Playing {
+    while engine.status().frames < 30 {
         assert!(
             Instant::now() < limit,
             "engine stalled: {:?}",
@@ -410,8 +258,7 @@ impl Output for CountingOutput {
 #[test]
 fn outputs_receive_every_frame_until_removed() {
     let Some(gpu) = gpu() else { return };
-    let (comp, _) = composition_with(Clip::from_file("/unused.mov"));
-    let mut driver = Driver::new(gpu, comp);
+    let mut driver = Driver::new(gpu, composition());
     let first = Arc::new(AtomicUsize::new(0));
     let second = Arc::new(AtomicUsize::new(0));
     driver.state.apply(Command::AddOutput {
@@ -465,33 +312,27 @@ fn image_sequences_and_stills_play_like_movies() {
             [0, index * 4, 0],
         );
     }
-    let (mut comp, slot) = composition_with(Clip::from_image_sequence(&frames, 10.0));
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(Arc::clone(&gpu), comp.clone());
-    let status =
-        driver.settle(|status| status.state == ClipState::Playing && status.frame.is_some());
-    assert_eq!(status.frame_count, 3);
-    assert!((status.duration - 0.3).abs() < 1e-9);
+    let sequence = MediaSource::ImageSequence {
+        path: frames,
+        frame_rate: 10.0,
+    };
+    let mut driver = Driver::showing(Arc::clone(&gpu), composition(), filled(sequence));
+    driver.wait_for_picture();
     // 0.15 s later: second frame.
     for _ in 0..9 {
         driver.tick();
     }
-    let status = driver.settle(|status| status.frame == Some(1));
-    assert_eq!(driver.program_frame(), 1);
-    assert!(status.position >= 0.1);
+    driver.settle(|driver| driver.program_frame() == 1);
 
-    // A still image: one frame, shown as long as the clip plays.
+    // A still image: one frame, shown as long as the scene is on.
     let still = dir.path().join("still.png");
     solid_png(&still, [0, 8, 0]);
-    comp.set_clip(slot, Some(Clip::from_file(&still))).unwrap();
-    comp.trigger_clip(slot).unwrap();
-    driver.state.set_composition(comp);
-    driver.settle(|status| status.frame_count == 1 && status.frame == Some(0));
+    let mut driver = Driver::showing(gpu, composition(), filled(file(&still)));
+    driver.settle(|driver| driver.program_frame() == 2);
     for _ in 0..30 {
         driver.tick();
     }
     assert_eq!(driver.program_frame(), 2);
-    assert_eq!(driver.layer().state, ClipState::Playing);
 }
 
 #[cfg(target_os = "macos")]
@@ -501,37 +342,22 @@ fn h264_movies_play_through_avfoundation() {
     // 30 frames at 30 per second: ten red, ten green, ten blue.
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../media/tests/fixtures/rgb-thirds-h264.mp4");
-    let (mut comp, slot) = composition_with(Clip::from_file(path));
-    comp.set_resolution(Resolution {
-        width: 64,
-        height: 32,
-    })
-    .unwrap();
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(Arc::clone(&gpu), comp);
-    let status =
-        driver.settle(|status| status.state == ClipState::Playing && status.frame.is_some());
-    assert_eq!(status.frame_count, 30);
-    // Half a second later: a green frame.
+    let mut driver = Driver::showing(gpu, composition(), filled(file(path)));
+    driver.wait_for_picture();
+    // Half a second later, a green frame.
     for _ in 0..30 {
         driver.tick();
     }
-    let status =
-        driver.settle(|status| status.frame.is_some_and(|frame| (14..=16).contains(&frame)));
-    let program = driver.state.program();
-    let pixel = read_texture(&gpu.device, &gpu.queue, program.texture()).unwrap()[32 * 16 + 32];
-    assert!(
-        pixel[1] > pixel[0] && pixel[1] > pixel[2],
-        "frame {:?}: {pixel:?}",
-        status.frame
-    );
+    driver.settle(|driver| {
+        let pixel = driver.pixel(16, 8);
+        pixel[1] > pixel[0] && pixel[1] > pixel[2]
+    });
 }
 
 #[test]
 fn stutters_are_counted_after_the_start() {
     let Some(gpu) = gpu() else { return };
-    let (comp, _) = composition_with(Clip::from_file("/unused.mov"));
-    let mut driver = Driver::new(gpu, comp);
+    let mut driver = Driver::new(gpu, composition());
     // A slow start is not a stutter.
     driver.tick_and_wait();
     driver.now += Duration::from_millis(200);
@@ -570,7 +396,7 @@ fn stutters_are_counted_after_the_start() {
 #[test]
 fn beats_follow_the_tempo_taps_and_resync() {
     let Some(gpu) = gpu() else { return };
-    let (mut comp, _) = composition_with(Clip::from_file("/unused.mov"));
+    let mut comp = composition();
     comp.tempo = Bpm::new(120.0);
     let mut driver = Driver::new(gpu, comp.clone());
 
@@ -613,234 +439,20 @@ fn beats_follow_the_tempo_taps_and_resync() {
 }
 
 #[test]
-fn effects_of_clip_layer_and_composition_apply_in_order() {
-    let Some(gpu) = gpu() else { return };
-    let dir = tempfile::tempdir().unwrap();
-    let mut clip = Clip::from_file(solid_clip(dir.path(), "red.mov", [255, 0, 0]));
-    // Clip: inverted to cyan.
-    clip.effects.push(Effect::new("invert"));
-    let (mut comp, slot) = composition_with(clip);
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(Arc::clone(&gpu), comp.clone());
-    driver.settle(|status| status.state == ClipState::Playing);
-    let program = driver.state.program();
-    let pixel = |driver: &mut Driver| {
-        driver.tick();
-        read_texture(&gpu.device, &gpu.queue, program.texture()).unwrap()[0]
-    };
-    let cyan = pixel(&mut driver);
-    assert!(
-        cyan[0] < 0.01 && cyan[1] > 0.99 && cyan[2] > 0.99,
-        "{cyan:?}"
-    );
-
-    // Layer: no saturation, so the cyan turns gray.
-    let mut gray = Effect::new("color");
-    gray.set_param("saturation", 0.0);
-    comp.layer_mut(slot.layer).unwrap().effects.push(gray);
-    driver.state.set_composition(comp.clone());
-    let gray = pixel(&mut driver);
-    assert!(
-        (gray[0] - gray[2]).abs() < 0.01 && gray[0] > 0.5,
-        "{gray:?}"
-    );
-
-    // Composition: inverted after the mix, a bypassed effect skipped.
-    let mut skipped = Effect::new("invert");
-    skipped.bypass = true;
-    comp.effects = vec![Effect::new("invert"), skipped];
-    driver.state.set_composition(comp.clone());
-    let inverted = pixel(&mut driver);
-    assert!((inverted[0] + gray[0] - 1.0).abs() < 0.01, "{inverted:?}");
-
-    // Without effects, back to the clip as it is.
-    comp.effects.clear();
-    comp.layer_mut(slot.layer).unwrap().effects.clear();
-    comp.clip_mut(slot).unwrap().effects.clear();
-    driver.state.set_composition(comp);
-    let red = pixel(&mut driver);
-    assert!(red[0] > 0.99 && red[1] < 0.01, "{red:?}");
-}
-
-#[test]
-fn a_group_mixes_its_layers_through_its_effects() {
-    let Some(gpu) = gpu() else { return };
-    let mut clip = Clip::from_generator("Couleur", "solid");
-    clip.source
-        .generator_mut()
-        .unwrap()
-        .set_param("saturation", 1.0);
-    let (mut comp, slot) = composition_with(clip);
-    // Red layer grouped with an empty layer above it.
-    comp.add_layer("dessus");
-    let group = comp.group_with_above(slot.layer).unwrap();
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(Arc::clone(&gpu), comp.clone());
-    driver.settle(|status| status.state == ClipState::Playing);
-    let program = driver.state.program();
-    let pixel = |driver: &mut Driver| {
-        driver.tick();
-        read_texture(&gpu.device, &gpu.queue, program.texture()).unwrap()[0]
-    };
-    let red = pixel(&mut driver);
-    assert!(red[0] > 0.99 && red[1] < 0.01, "{red:?}");
-
-    // The group's effect, then its opacity over black.
-    let settings = comp.group_mut(group).unwrap();
-    settings.effects.push(Effect::new("invert"));
-    settings.opacity = prism_core::Unit::new(0.5);
-    driver.state.set_composition(comp.clone());
-    let cyan = pixel(&mut driver);
-    assert!(
-        cyan[0] < 0.01 && (cyan[1] - 0.5).abs() < 0.02 && (cyan[2] - 0.5).abs() < 0.02,
-        "{cyan:?}"
-    );
-
-    // Bypassed, the group shows nothing.
-    comp.group_mut(group).unwrap().bypass = true;
-    driver.state.set_composition(comp);
-    let black = pixel(&mut driver);
-    assert!(black[0] < 0.01 && black[1] < 0.01, "{black:?}");
-}
-
-#[test]
-fn generated_clips_follow_their_settings_without_restarting() {
-    let Some(gpu) = gpu() else { return };
-    let mut clip = Clip::from_generator("Couleur", "solid");
-    let red = clip.source.generator_mut().unwrap();
-    red.set_param("saturation", 1.0);
-    let (mut comp, slot) = composition_with(clip);
-    // A fade would show if a new setting restarted the clip.
-    comp.layer_mut(slot.layer).unwrap().transition_ms = 1000;
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(Arc::clone(&gpu), comp.clone());
-    let status = driver.settle(|status| status.state == ClipState::Playing);
-    assert_eq!(status.slot, Some(slot));
-    let program = driver.state.program();
-    let pixel = read_texture(&gpu.device, &gpu.queue, program.texture()).unwrap()[0];
-    assert!(pixel[0] > 0.99 && pixel[1] < 0.01, "{pixel:?}");
-
-    // Green from the next frame on, without a fade.
-    comp.clip_mut(slot)
-        .unwrap()
-        .source
-        .generator_mut()
-        .unwrap()
-        .set_param("hue", 120.0);
-    driver.state.set_composition(comp);
-    driver.tick();
-    assert_eq!(driver.layer().transition, None);
-    let pixel = read_texture(&gpu.device, &gpu.queue, program.texture()).unwrap()[0];
-    assert!(pixel[1] > 0.99 && pixel[0] < 0.01, "{pixel:?}");
-}
-
-#[test]
-fn dashboard_sliders_and_animated_opacity_drive_the_image() {
-    let Some(gpu) = gpu() else { return };
-    // White solid color whose brightness follows the first slider.
-    let mut clip = Clip::from_generator("Couleur", "solid");
-    clip.source
-        .generator_mut()
-        .unwrap()
-        .links
-        .insert("brightness".into(), 0);
-    clip.dashboard[0] = prism_core::Unit::new(0.5);
-    let (mut comp, slot) = composition_with(clip);
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(Arc::clone(&gpu), comp.clone());
-    driver.settle(|status| status.state == ClipState::Playing);
-    let program = driver.state.program();
-    let pixel = |driver: &mut Driver| {
-        driver.tick();
-        read_texture(&gpu.device, &gpu.queue, program.texture()).unwrap()[0]
-    };
-    let half = pixel(&mut driver);
-    assert!((half[0] - 0.5).abs() < 0.01, "{half:?}");
-
-    comp.clip_mut(slot).unwrap().dashboard[0] = prism_core::Unit::ONE;
-    driver.state.set_composition(comp.clone());
-    let full = pixel(&mut driver);
-    assert!(full[0] > 0.99, "{full:?}");
-
-    // An opacity held at a quarter by its animation.
-    comp.layer_mut(slot.layer).unwrap().opacity_animation =
-        Some(prism_core::Animation::new(0.25, 0.25));
-    driver.state.set_composition(comp);
-    let quarter = pixel(&mut driver);
-    assert!((quarter[0] - 0.25).abs() < 0.01, "{quarter:?}");
-}
-
-#[test]
-fn envelopes_start_at_each_launch() {
-    let Some(gpu) = gpu() else { return };
-    // White solid color whose brightness ramps up over one beat from the
-    // launch, then holds.
-    let mut clip = Clip::from_generator("Couleur", "solid");
-    let mut envelope = prism_core::Animation::new(0.0, 1.0);
-    envelope.shape = prism_core::Shape::Ramp;
-    envelope.period = prism_core::Period::Beats(1.0);
-    envelope.once = true;
-    clip.source
-        .generator_mut()
-        .unwrap()
-        .animations
-        .insert("brightness".into(), envelope);
-    let (mut comp, slot) = composition_with(clip);
-    comp.tempo = prism_core::Bpm::new(60.0);
-    let mut driver = Driver::new(Arc::clone(&gpu), comp.clone());
-    // Half a minute in, long after the start of the engine.
-    for _ in 0..(30.0 * FPS) as usize {
-        driver.now += Duration::from_secs_f64(1.0 / FPS);
-    }
-    driver.tick();
-    comp.trigger_clip(slot).unwrap();
-    driver.state.set_composition(comp.clone());
-    driver.settle(|status| status.state == ClipState::Playing);
-    let program = driver.state.program();
-    let brightness = |driver: &mut Driver| {
-        driver.tick();
-        read_texture(&gpu.device, &gpu.queue, program.texture()).unwrap()[0][0]
-    };
-    // At 60 BPM a beat lasts a second: dark at the launch, half way after
-    // half a second, then full and held.
-    let start = brightness(&mut driver);
-    assert!(start < 0.1, "{start}");
-    for _ in 0..(FPS / 2.0) as usize - 2 {
-        driver.tick();
-    }
-    let half = brightness(&mut driver);
-    assert!((half - 0.5).abs() < 0.1, "{half}");
-    for _ in 0..(FPS * 2.0) as usize {
-        driver.tick();
-    }
-    assert!(brightness(&mut driver) > 0.99);
-
-    // Launched again: back to the start.
-    comp.trigger_clip(slot).unwrap();
-    driver.state.set_composition(comp);
-    let again = brightness(&mut driver);
-    assert!(again < 0.1, "{again}");
-}
-
-#[test]
 fn settings_follow_the_bands_of_the_sound() {
     let Some(gpu) = gpu() else { return };
     // White solid color whose brightness follows the bass.
-    let mut clip = Clip::from_generator("Couleur", "solid");
-    clip.source
+    let mut source = generator("solid", &[]);
+    source
         .generator_mut()
         .unwrap()
         .audio
         .insert("brightness".into(), prism_core::Band::Bass);
-    let (mut comp, slot) = composition_with(clip);
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(Arc::clone(&gpu), comp);
-    driver.settle(|status| status.state == ClipState::Playing);
-    let program = driver.state.program();
+    let mut driver = Driver::showing(Arc::clone(&gpu), composition(), filled(source));
     let levels = driver.state.audio_levels();
     let brightness = |driver: &mut Driver| {
         driver.tick();
-        read_texture(&gpu.device, &gpu.queue, program.texture()).unwrap()[0][0]
+        driver.pixel(8, 8)[0]
     };
     assert!(brightness(&mut driver) < 0.01);
     levels.set([0.0, 0.75, 0.0, 0.0]);
@@ -848,88 +460,39 @@ fn settings_follow_the_bands_of_the_sound() {
     assert!((loud - 0.75).abs() < 0.01, "{loud}");
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn clips_sound_through_the_mixer_at_their_volume() {
+fn a_missing_camera_is_reported() {
     let Some(gpu) = gpu() else { return };
-    // A quarter of a second: 440 Hz on the left, 1 kHz on the right.
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../media/tests/fixtures/tone-440-1000.mov");
-    let (mut comp, slot) = composition_with(Clip::from_file(path));
-    comp.trigger_clip(slot).unwrap();
-    let (mut mixer, sender) = prism_audio::Mixer::new();
-    let mut driver = Driver::new(Arc::clone(&gpu), comp.clone());
-    driver.state.apply(Command::SetSound(Some(sender)));
-    driver.settle(|status| status.state == ClipState::Playing);
-    let loudness = |mixer: &mut prism_audio::Mixer| {
-        let mut output = vec![0.0f32; 2 * 4800];
-        mixer.render(&mut output, 2, 48_000, 1.0);
-        output.iter().map(|sample| sample.abs()).sum::<f32>() / output.len() as f32
+    let camera = MediaSource::Camera {
+        id: "absent".into(),
+        name: "Caméra absente".into(),
     };
-    // The sound is decoded on a thread of its own: wait for its voice.
-    let limit = Instant::now() + Duration::from_secs(10);
-    while loudness(&mut mixer) < 0.01 {
-        assert!(
-            Instant::now() < limit,
-            "no sound: {} voices, {:?}",
-            mixer.voice_count(),
-            driver.layer()
-        );
-        driver.tick();
-        thread::sleep(Duration::from_millis(5));
-    }
-
-    // Volume at zero: silence.
-    comp.clip_mut(slot).unwrap().playback.volume = prism_core::Unit::ZERO;
-    driver.state.set_composition(comp.clone());
-    driver.tick();
-    loudness(&mut mixer);
-    assert!(loudness(&mut mixer) < 1e-4);
-
-    // Stopped: the voice fades out and leaves.
-    comp.stop_all();
-    driver.state.set_composition(comp);
-    driver.tick();
-    loudness(&mut mixer);
-    assert_eq!(mixer.voice_count(), 0);
-}
-
-#[test]
-fn a_missing_camera_is_reported_on_its_layer() {
-    let Some(gpu) = gpu() else { return };
-    let (mut comp, slot) = composition_with(Clip::from_camera("absent", "Caméra absente"));
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(Arc::clone(&gpu), comp);
-    let status = driver.settle(|status| matches!(status.state, ClipState::Error(_)));
-    assert_eq!(status.slot, Some(slot));
-    assert_eq!(status.duration, 0.0);
+    let mut driver = Driver::showing(gpu, composition(), filled(camera));
+    driver.settle(|driver| !driver.state.status().source_problems.is_empty());
 }
 
 #[cfg(target_os = "macos")]
 #[test]
 fn an_absent_syphon_server_is_waited_for() {
     let Some(gpu) = gpu() else { return };
-    let (mut comp, slot) = composition_with(Clip::from_syphon("Nulle part", "Rien"));
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(Arc::clone(&gpu), comp);
-    let status = driver.settle(|status| matches!(status.state, ClipState::Error(_)));
-    let ClipState::Error(message) = status.state else {
-        unreachable!()
+    let syphon = MediaSource::Syphon {
+        app: "Nulle part".into(),
+        name: "Rien".into(),
     };
-    assert!(message.contains("en attente"), "{message}");
+    let mut driver = Driver::showing(gpu, composition(), filled(syphon));
+    driver.settle(|driver| !driver.state.status().source_problems.is_empty());
 }
 
 #[test]
 fn an_ndi_source_is_waited_for_or_explained() {
     let Some(gpu) = gpu() else { return };
-    let (mut comp, slot) = composition_with(Clip::from_ndi("NULLE PART (Rien)"));
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(Arc::clone(&gpu), comp);
-    let status = driver.settle(|status| matches!(status.state, ClipState::Error(_)));
-    let ClipState::Error(message) = status.state else {
-        unreachable!()
+    let ndi = MediaSource::Ndi {
+        name: "NULLE PART (Rien)".into(),
     };
-    // Without the NDI library or the `ndi` feature, the clip says why.
+    let mut driver = Driver::showing(gpu, composition(), filled(ndi));
+    driver.settle(|driver| !driver.state.status().source_problems.is_empty());
+    let message = driver.state.status().source_problems.remove(0);
+    // Without the NDI library or the `ndi` feature, the source says why.
     let expected = match prism_engine::ndi_status() {
         Ok(_) => "en attente",
         Err(_) => "NDI",
@@ -954,7 +517,7 @@ impl Output for ScreenOutput {
 #[test]
 fn screens_of_the_stage_are_drawn_for_the_outputs() {
     let Some(gpu) = gpu() else { return };
-    let (mut comp, _) = composition_with(Clip::from_file("/unused.mov"));
+    let mut comp = composition();
     let screen = comp.stage.add_screen("Projecteur", 24, 12).unwrap();
     let mut driver = Driver::new(gpu, comp.clone());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -982,7 +545,7 @@ fn screens_of_the_stage_are_drawn_for_the_outputs() {
 #[test]
 fn the_simulation_is_drawn_while_the_stage_asks_for_it() {
     let Some(gpu) = gpu() else { return };
-    let (mut comp, _) = composition_with(Clip::from_file("/unused.mov"));
+    let mut comp = composition();
     comp.stage.add_screen("A", 40, 20).unwrap();
     comp.stage.add_screen("B", 40, 20).unwrap();
     comp.stage.simulation.overlap = 10;
@@ -1001,13 +564,8 @@ fn the_simulation_is_drawn_while_the_stage_asks_for_it() {
 #[test]
 fn two_blended_projectors_show_no_seam_in_the_simulation() {
     let Some(gpu) = gpu() else { return };
-    let mut clip = Clip::from_generator("Gris", "solid");
-    clip.source
-        .generator_mut()
-        .unwrap()
-        .set_param("brightness", 0.6);
-    let (mut comp, slot) = composition_with(clip);
-    comp.trigger_clip(slot).unwrap();
+    let source = generator("solid", &[("brightness", 0.6)]);
+    let mut comp = composition();
     // Composition 32 pixels wide, spread over two projectors of 40 pixels
     // sharing 16: each shows 20 composition pixels, 8 of them shared.
     comp.stage.add_screen("Gauche", 40, 16).unwrap();
@@ -1016,8 +574,8 @@ fn two_blended_projectors_show_no_seam_in_the_simulation() {
     comp.stage.spread();
     comp.stage.simulation.enabled = true;
     comp.stage.simulation.overlap = 16;
-    let mut driver = Driver::new(Arc::clone(&gpu), comp);
-    driver.settle(|status| status.state == ClipState::Playing);
+    let mut driver = Driver::showing(Arc::clone(&gpu), comp, filled(source));
+    driver.tick();
     driver.tick();
     let image = driver.state.simulation_image().unwrap();
     assert_eq!(image.resolution().width, 64);
@@ -1054,20 +612,14 @@ fn an_art_net_strip_follows_the_image() {
         .unwrap();
     let port = receiver.local_addr().unwrap().port();
 
-    let mut clip = Clip::from_generator("Couleur", "solid");
-    clip.source
-        .generator_mut()
-        .unwrap()
-        .set_param("saturation", 1.0);
-    let (mut comp, slot) = composition_with(clip);
-    comp.trigger_clip(slot).unwrap();
+    let mut comp = composition();
     comp.lighting.enabled = true;
     comp.lighting.target = format!("127.0.0.1:{port}");
     comp.lighting.rate = 60.0;
     let strip = comp.lighting.add_strip("Bande", 10);
     comp.lighting.fixture_mut(strip).unwrap().universe = 3;
-    let mut driver = Driver::new(Arc::clone(&gpu), comp.clone());
-    driver.settle(|status| status.state == ClipState::Playing);
+    let source = generator("solid", &[("saturation", 1.0)]);
+    let mut driver = Driver::showing(Arc::clone(&gpu), comp, filled(source));
 
     // Ticks until a universe arrives whose first pixel is `color`.
     let wait_for = |driver: &mut Driver, color: [u8; 3]| {
@@ -1088,119 +640,16 @@ fn an_art_net_strip_follows_the_image() {
         }
     };
     wait_for(&mut driver, [255, 0, 0]);
-    comp.clip_mut(slot)
-        .unwrap()
-        .source
-        .generator_mut()
-        .unwrap()
-        .set_param("hue", 120.0);
-    driver.state.set_composition(comp);
+    let green = generator("solid", &[("saturation", 1.0), ("hue", 120.0)]);
+    driver.state.set_scenes(vec![filled(green)]);
     wait_for(&mut driver, [0, 255, 0]);
     assert!(driver.state.status().dmx_sent > 0);
     assert_eq!(driver.state.status().dmx_error, None);
 }
 
 #[test]
-fn a_clip_set_on_the_timecode_plays_where_it_says() {
-    let Some(gpu) = gpu() else { return };
-    let dir = tempfile::tempdir().unwrap();
-    let mut clip = Clip::from_file(numbered_clip(dir.path()));
-    // The media starts at 100 s of timecode.
-    clip.playback.timecode_start = Some(100.0);
-    let (mut comp, slot) = composition_with(clip);
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(gpu, comp);
-    driver.wait_for_frame();
-
-    // Timecode at 100.25 s now: frame 15 of the 60 frames per second
-    // clip; read one frame period later, frame 16.
-    driver
-        .state
-        .apply(Command::Timecode(Some((100.25, driver.now))));
-    driver.tick();
-    let status = driver.wait_for_frame();
-    assert_eq!(status.frame, Some(16));
-    // The timecode runs on with time: a quarter second later, frame 30.
-    for _ in 0..14 {
-        driver.tick();
-    }
-    let status = driver.wait_for_frame();
-    assert_eq!(status.frame, Some(30));
-    // Stopped: the clip holds still.
-    driver.state.apply(Command::Timecode(None));
-    for _ in 0..10 {
-        driver.tick();
-    }
-    assert_eq!(driver.wait_for_frame().frame, Some(30));
-}
-
-#[test]
-fn generator_previews_are_drawn_while_asked_for() {
-    let Some(gpu) = gpu() else { return };
-    let mut driver = Driver::new(Arc::clone(&gpu), Composition::default());
-    assert!(driver.state.generator_previews().is_none());
-    driver.state.apply(Command::ShowGeneratorPreviews(true));
-    for _ in 0..3 {
-        driver.tick();
-    }
-    let image = driver.state.generator_previews().unwrap();
-    let pixels = read_texture(&gpu.device, &gpu.queue, image.texture()).unwrap();
-    let width = image.resolution().width as usize;
-    // Every generator draws something in its tile: not all of it black.
-    for (index, _) in prism_fx::GENERATORS.iter().enumerate() {
-        let [left, top, right, bottom] = prism_engine::preview_rect(index);
-        let height = pixels.len() / width;
-        let (x0, x1) = (
-            (left * width as f32) as usize,
-            (right * width as f32) as usize,
-        );
-        let (y0, y1) = (
-            (top * height as f32) as usize,
-            (bottom * height as f32) as usize,
-        );
-        let lit = (y0..y1)
-            .flat_map(|y| (x0..x1).map(move |x| y * width + x))
-            .any(|i| pixels[i][0] + pixels[i][1] + pixels[i][2] > 0.05);
-        assert!(
-            lit,
-            "preview {index} ({}) is black",
-            prism_fx::GENERATORS[index].kind
-        );
-    }
-    driver.state.apply(Command::ShowGeneratorPreviews(false));
-    assert!(driver.state.generator_previews().is_none());
-}
-
-#[test]
-fn the_selected_cell_is_drawn_apart_from_the_program() {
-    let Some(gpu) = gpu() else { return };
-    let mut composition = Composition::default();
-    let slot = Slot::new(composition.layers()[0].id(), composition.columns()[0].id());
-    let mut clip = Clip::from_generator("Aplat", "solid");
-    clip.source
-        .generator_mut()
-        .unwrap()
-        .set_param("saturation", 1.0);
-    composition.set_clip(slot, Some(clip)).unwrap();
-    // Not launched: the program stays black, the preview shows the clip.
-    let mut driver = Driver::new(Arc::clone(&gpu), composition);
-    driver.state.apply(Command::PreviewSlot(Some(slot)));
-    for _ in 0..3 {
-        driver.tick();
-    }
-    let preview = driver.state.slot_preview().unwrap();
-    let pixel = read_texture(&gpu.device, &gpu.queue, preview.texture()).unwrap()[0];
-    assert!(pixel[0] > 0.9 && pixel[1] < 0.1, "preview {pixel:?}");
-    let program =
-        read_texture(&gpu.device, &gpu.queue, driver.state.program().texture()).unwrap()[0];
-    assert!(program[0] < 0.01, "program {program:?}");
-    driver.state.apply(Command::PreviewSlot(None));
-    assert!(driver.state.slot_preview().is_none());
-}
-
-#[test]
-fn a_patch_mixes_its_nodes_into_the_clip() {
-    use prism_core::{BlendMode, Effect, NodeKind, Patch, Unit};
+fn a_patch_mixes_its_nodes_into_the_shape() {
+    use prism_core::{BlendMode, NodeKind, Patch, Unit};
     let Some(gpu) = gpu() else { return };
     let solid = |hue: f32| {
         let mut generator = Effect::new("solid");
@@ -1224,14 +673,15 @@ fn a_patch_mixes_its_nodes_into_the_clip() {
     assert!(patch.connect(red, mix, 0));
     assert!(patch.connect(blue, mix, 1));
     assert!(patch.connect(mix, output, 0));
-    let (mut comp, slot) = composition_with(Clip::from_patch("Patch", patch));
-    comp.trigger_clip(slot).unwrap();
-    let mut driver = Driver::new(Arc::clone(&gpu), comp);
+    let mut driver = Driver::showing(
+        Arc::clone(&gpu),
+        composition(),
+        filled(MediaSource::Patch { patch }),
+    );
     for _ in 0..3 {
         driver.tick();
     }
-    let program = driver.state.program();
-    let pixel = read_texture(&gpu.device, &gpu.queue, program.texture()).unwrap()[0];
+    let pixel = driver.pixel(8, 8);
     // Red plus blue: magenta.
     assert!(
         pixel[0] > 0.9 && pixel[2] > 0.9 && pixel[1] < 0.1,
@@ -1243,19 +693,14 @@ fn a_patch_mixes_its_nodes_into_the_clip() {
 fn a_3d_object_shows_the_program_as_its_projector_sees_it() {
     use prism_core::{MeshSource, Object3d};
     let Some(gpu) = gpu() else { return };
-    let mut clip = Clip::from_generator("Aplat", "solid");
-    clip.source
-        .generator_mut()
-        .unwrap()
-        .set_param("saturation", 1.0);
-    let (mut comp, slot) = composition_with(clip);
-    comp.trigger_clip(slot).unwrap();
+    let source = generator("solid", &[("saturation", 1.0)]);
+    let mut comp = composition();
     let screen = comp.stage.add_screen("Objet", 64, 36).unwrap();
     let screen = comp.stage.screen_mut(screen).unwrap();
     // No slice: only the cube, in the middle of the projector's image.
     screen.slices.clear();
     screen.objects.push(Object3d::new("Cube", MeshSource::Cube));
-    let mut driver = Driver::new(Arc::clone(&gpu), comp);
+    let mut driver = Driver::showing(Arc::clone(&gpu), comp, filled(source));
     for _ in 0..3 {
         driver.tick();
     }

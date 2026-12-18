@@ -1,6 +1,6 @@
 [package]
 name = "prism-core"
-description = "Data model of a Prism project: composition, layers, columns, clips, JSON persistence."
+description = "Data model of a Prism project: vector scenes, composition settings, JSON persistence."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+kurbo = "0.13.1"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

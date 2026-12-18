@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use prism_audio::{AudioInput, AudioOutput, Mixer, Volume};
+use prism_audio::{AudioInput, AudioOutput, Volume};
 use prism_control::{ControlMessage, MidiInputs};
 use prism_engine::{Command, Engine};
 use prism_output::{Fit, OutputShared, OutputSurface};
@@ -273,7 +273,12 @@ impl Midi {
     /// Starts, moves or stops the OSC input and output as the preferences
     /// say, and sends the values of `composition` that changed, over OSC
     /// and back to the MIDI controllers.
-    fn follow_osc(&mut self, preferences: &Preferences, composition: &prism_core::Composition) {
+    fn follow_osc(
+        &mut self,
+        preferences: &Preferences,
+        composition: &prism_core::Composition,
+        scenes: &[prism_core::vector::Scene],
+    ) {
         let wanted = preferences.osc_input.then_some(preferences.osc_port);
         if wanted != self.osc_wanted {
             self.osc_wanted = wanted;
@@ -334,7 +339,7 @@ impl Midi {
             }
         }
         if let Some(server) = &self.api {
-            server.publish(&prism_control::api_state(composition));
+            server.publish(&prism_control::api_state(composition, scenes));
         }
         self.status.api_port = self.api.as_ref().map(prism_control::ApiServer::port);
         if !preferences.osc_output {
@@ -471,8 +476,6 @@ struct AudioState {
     wanted: (bool, Option<String>),
     input: Option<AudioInput>,
     error: Option<String>,
-    /// Whether the sound of the clips was asked for.
-    sound_wanted: Option<bool>,
     /// Engine output of the Syphon server, while publishing.
     syphon: Option<u64>,
     /// Screens of the stage published over Syphon: screen, server name,
@@ -526,6 +529,7 @@ impl Running {
         let control = ControlWindow::new(&gpu, window, surface)?;
         let document = panel.document();
         let engine = Engine::start(Arc::clone(&gpu), document.composition().clone())?;
+        engine.set_scenes(document.scenes().to_vec());
         let mut running = Self {
             engine,
             gpu,
@@ -645,23 +649,6 @@ impl Running {
     /// preferences.
     fn follow_audio_preferences(&mut self, preferences: &Preferences) {
         self.audio.volume.set(preferences.clip_sound_volume);
-        if self.audio.sound_wanted != Some(preferences.clip_sound) {
-            self.audio.sound_wanted = Some(preferences.clip_sound);
-            self.audio.output = None;
-            self.audio.output_error = None;
-            let mut sender = None;
-            if preferences.clip_sound {
-                let (mixer, voices) = Mixer::new();
-                match AudioOutput::start(mixer, Arc::clone(&self.audio.volume)) {
-                    Ok(output) => {
-                        self.audio.output = Some(output);
-                        sender = Some(voices);
-                    }
-                    Err(error) => self.audio.output_error = Some(error.to_string()),
-                }
-            }
-            self.engine.send(Command::SetSound(sender));
-        }
         let levels = self.engine.audio_levels();
         levels.set_gain_db(preferences.audio_gain_db);
         let wanted = (preferences.audio_input, preferences.audio_device.clone());
@@ -946,6 +933,7 @@ impl App {
             running
                 .engine
                 .set_composition(document.composition().clone());
+            running.engine.set_scenes(document.scenes().to_vec());
             running.sent_revision = document.revision();
         }
         let title = self.panel.title();
@@ -976,6 +964,7 @@ impl App {
         self.midi.follow_osc(
             self.panel.preferences(),
             self.panel.document().composition(),
+            self.panel.document().scenes(),
         );
         self.midi_disabled_seen = self.panel.preferences().midi_disabled.clone();
         self.midi_feedback_seen = self.panel.preferences().midi_feedback;
@@ -1001,26 +990,11 @@ impl App {
         let midi = self.midi.status.clone();
         let panel = &mut self.panel;
         let mut actions = Vec::new();
-        // The previews of the generators and effects, then the selected
-        // cell drawn apart, when the engine has them.
-        let previews = running.engine.generator_previews();
-        let slot_preview = running.engine.slot_preview();
-        let previews_index = previews.as_ref().map(|_| 1);
-        let slot_index = slot_preview
-            .as_ref()
-            .map(|_| 1 + usize::from(previews.is_some()));
-        let images: Vec<_> = std::iter::once(program)
-            .chain(previews)
-            .chain(slot_preview)
-            .collect();
+        let images = [program];
         running.control.draw(&running.gpu, &images, |ui, textures| {
             let frame = FrameInfo {
                 status: &status,
                 preview: textures.first().copied(),
-                generator_previews: previews_index
-                    .and_then(|index| textures.get(index))
-                    .map(|(texture, _)| *texture),
-                slot_preview: slot_index.and_then(|index| textures.get(index)).copied(),
                 screens: &screens,
                 output_screens: &output_screens,
                 audio: audio.clone(),
@@ -1039,10 +1013,9 @@ impl App {
         {
             stage.window.request_redraw();
         }
-        // Playheads and the preview move: keep drawing, at the screen rate
-        // while the user acts or something animates, at 30 per second when
-        // idle.
-        if self.last_input.elapsed() < ACTIVE_FOR || self.panel.is_animating() {
+        // The preview moves: keep drawing, at the screen rate while the user
+        // acts, at 30 per second when idle.
+        if self.last_input.elapsed() < ACTIVE_FOR {
             event_loop.set_control_flow(ControlFlow::Wait);
             if let Some(running) = &self.running {
                 running.control.window.request_redraw();
@@ -1102,7 +1075,6 @@ impl App {
         let shortcut = match key {
             Key::Character(text) if command => (text.as_str() == "q").then_some(Shortcut::Quit),
             Key::Character(text) => Shortcut::from_text(text),
-            Key::Named(NamedKey::Space) if !command => Some(Shortcut::StopAll),
             Key::Named(NamedKey::Escape) => Some(Shortcut::CloseOutput),
             _ => None,
         };

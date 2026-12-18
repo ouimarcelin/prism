@@ -3,24 +3,15 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ColumnId, Slot};
-
 /// What a cue launches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CueTarget {
-    /// Every clip of a column.
-    Column {
-        /// The column.
-        column: ColumnId,
+    /// Shows a vector scene, by its place in the scene bar (from 0).
+    Scene {
+        /// Index of the scene.
+        index: usize,
     },
-    /// One clip.
-    Clip {
-        /// Where the clip is.
-        slot: Slot,
-    },
-    /// Stops every layer.
-    StopAll,
 }
 
 /// A time of the timecode and what to launch then.
@@ -55,8 +46,21 @@ pub struct Timeline {
     pub enabled: bool,
     /// Where the timecode comes from.
     pub source: TimecodeSource,
-    /// The cues, in any order.
+    /// The cues, in any order. A cue of an older file that aims at the
+    /// clip grid is dropped when reading.
+    #[serde(deserialize_with = "lenient_cues")]
     pub cues: Vec<Cue>,
+}
+
+fn lenient_cues<'de, D>(deserializer: D) -> Result<Vec<Cue>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(values
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect())
 }
 
 impl Timeline {
@@ -95,13 +99,11 @@ mod tests {
             cues: vec![
                 Cue {
                     at: 10.0,
-                    target: CueTarget::StopAll,
+                    target: CueTarget::Scene { index: 0 },
                 },
                 Cue {
                     at: 9.5,
-                    target: CueTarget::Column {
-                        column: ColumnId(1),
-                    },
+                    target: CueTarget::Scene { index: 1 },
                 },
             ],
         };
@@ -113,5 +115,22 @@ mod tests {
         // Jumps: back, or far ahead.
         assert!(timeline.passed(11.0, 9.6).is_empty());
         assert!(timeline.passed(0.0, 60.0).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod legacy_tests {
+    use super::*;
+
+    #[test]
+    fn cues_aimed_at_the_grid_are_dropped_when_reading() {
+        let json = r#"{"enabled": true, "cues": [
+            {"at": 1.0, "target": {"kind": "stop_all"}},
+            {"at": 2.0, "target": {"kind": "scene", "index": 3}},
+            {"at": 3.0, "target": {"kind": "column", "column": 0}}
+        ]}"#;
+        let timeline: Timeline = serde_json::from_str(json).unwrap();
+        assert_eq!(timeline.cues.len(), 1);
+        assert_eq!(timeline.cues[0].target, CueTarget::Scene { index: 3 });
     }
 }

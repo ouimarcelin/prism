@@ -3,8 +3,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ColumnId, GroupId, LayerId, Slot};
-
 /// A message of a controller a mapping listens to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -49,26 +47,6 @@ pub enum ControlSource {
 pub enum EffectOwner {
     /// The composition's effects.
     Composition,
-    /// A layer's effects.
-    Layer {
-        /// The layer.
-        layer: LayerId,
-    },
-    /// A group's effects.
-    Group {
-        /// The group.
-        group: GroupId,
-    },
-    /// A clip's effects; index 0 of a generated clip is not its generator.
-    Clip {
-        /// Where the clip is.
-        slot: Slot,
-    },
-    /// The generator of a generated clip (the index is ignored).
-    Generator {
-        /// Where the clip is.
-        slot: Slot,
-    },
 }
 
 /// What a mapping drives. Continuous targets follow the value of the
@@ -76,44 +54,10 @@ pub enum EffectOwner {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ControlTarget {
-    /// Launches a clip.
-    Clip {
-        /// Where the clip is.
-        slot: Slot,
-    },
-    /// Launches a column.
-    Column {
-        /// The column.
-        column: ColumnId,
-    },
-    /// Opacity of a layer.
-    LayerOpacity {
-        /// The layer.
-        layer: LayerId,
-    },
-    /// Bypass of a layer, switched on each press.
-    LayerBypass {
-        /// The layer.
-        layer: LayerId,
-    },
-    /// Solo of a layer, switched on each press.
-    LayerSolo {
-        /// The layer.
-        layer: LayerId,
-    },
-    /// Stops the clip of a layer.
-    LayerStop {
-        /// The layer.
-        layer: LayerId,
-    },
-    /// Position of the crossfader.
-    Crossfader,
-    /// A slider of a clip's dashboard.
-    Dashboard {
-        /// Where the clip is.
-        slot: Slot,
-        /// Slider, from 0.
-        slider: usize,
+    /// Shows a vector scene, by its place in the scene bar (from 0).
+    Scene {
+        /// Index of the scene.
+        index: usize,
     },
     /// A setting of an effect, across its range.
     EffectParam {
@@ -135,20 +79,12 @@ pub enum ControlTarget {
     Tap,
     /// Starts a bar.
     Resync,
-    /// Stops every clip.
-    StopAll,
 }
 
 impl ControlTarget {
     /// Whether the target follows a value rather than acting on a press.
     pub fn is_continuous(&self) -> bool {
-        matches!(
-            self,
-            Self::LayerOpacity { .. }
-                | Self::Crossfader
-                | Self::Dashboard { .. }
-                | Self::EffectParam { .. }
-        )
+        matches!(self, Self::EffectParam { .. })
     }
 }
 
@@ -159,6 +95,19 @@ pub struct Mapping {
     pub source: ControlSource,
     /// What it drives.
     pub target: ControlTarget,
+}
+
+/// Reads mappings, leaving out those that aim at something the program no
+/// longer has (the clip grid of older files).
+pub(crate) fn lenient_mappings<'de, D>(deserializer: D) -> Result<Vec<Mapping>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(values
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect())
 }
 
 #[cfg(test)]
